@@ -1,0 +1,934 @@
+{
+  "collector": {
+    "ui03/native-latest/witness.json#4": {
+      "item": {
+        "detail": {
+          "link_errors": {
+            "rows": [
+              {
+                "carrier": true,
+                "collisions": "14",
+                "device_backed_ethernet": true,
+                "duplex": "full",
+                "interface": "eth0",
+                "rx_dropped": "4",
+                "rx_errors": "9007199254740993",
+                "rx_fifo": "5",
+                "speed_mbps": 1000,
+                "tx_carrier_errors": "18446744073709551615",
+                "tx_dropped": "12",
+                "tx_errors": "11",
+                "tx_fifo": "13"
+              }
+            ],
+            "status": "observed",
+            "total_interfaces": 1
+          },
+          "link_errors_uptime_s": 1.001,
+          "routing_status": {
+            "rows": [
+              {
+                "available": false,
+                "default_ipv4": true,
+                "default_ipv6": false,
+                "device": "eth0",
+                "interface": "wan",
+                "pending": false,
+                "protocol": "pppoe",
+                "up": true,
+                "uptime_s": 100
+              },
+              {
+                "handshake_status": "unavailable",
+                "interface": "vpn",
+                "protocol": "wireguard",
+                "up": true
+              },
+              {
+                "default_ipv6": true,
+                "interface": "wwan",
+                "protocol": "dhcp"
+              }
+            ],
+            "status": "observed",
+            "total_interfaces": 3
+          },
+          "routing_status_uptime_s": 1
+        },
+        "status": "partial",
+        "stream": "routing"
+      },
+      "label": "routing #5 partial",
+      "replay_equal": true,
+      "source_sha256": "824367f034efa951478d49564054b53e1e72325eb221539ae3ecd1b36b852887"
+    },
+    "ui03/native-latest/witness.json#6": {
+      "item": {
+        "detail": {
+          "link_errors": {
+            "rows": [
+              {
+                "carrier": true,
+                "collisions": "14",
+                "device_backed_ethernet": true,
+                "duplex": "full",
+                "interface": "eth0",
+                "rx_dropped": "4",
+                "rx_errors": "9007199254740993",
+                "rx_fifo": "5",
+                "speed_mbps": 1000,
+                "tx_carrier_errors": "18446744073709551615",
+                "tx_dropped": "12",
+                "tx_errors": "11",
+                "tx_fifo": "13"
+              }
+            ],
+            "status": "observed",
+            "total_interfaces": 1
+          },
+          "link_errors_uptime_s": 1.001,
+          "routing_status": {
+            "rows": [
+              {
+                "available": false,
+                "default_ipv4": true,
+                "default_ipv6": false,
+                "device": "eth0",
+                "interface": "wan",
+                "pending": false,
+                "protocol": "pppoe",
+                "up": true,
+                "uptime_s": 100
+              },
+              {
+                "handshake_status": "observed",
+                "interface": "vpn",
+                "peers": 2,
+                "peers_ever_handshaken": 1,
+                "peers_never_handshaken": 1,
+                "peers_recent_handshake": 1,
+                "protocol": "wireguard",
+                "up": true,
+                "youngest_handshake_age_s": 100
+              },
+              {
+                "default_ipv6": true,
+                "interface": "wwan",
+                "protocol": "dhcp"
+              }
+            ],
+            "status": "observed",
+            "total_interfaces": 3
+          },
+          "routing_status_uptime_s": 1
+        },
+        "status": "partial",
+        "stream": "routing"
+      },
+      "label": "routing #7 partial",
+      "replay_equal": true,
+      "source_sha256": "6e2a2c482fd6b7ce365e61ea50e213f843958670cac3702605ed03be45327c23"
+    },
+    "ui03/native-latest/witness.json#7": {
+      "item": {
+        "detail": {
+          "link_errors": {
+            "rows": [
+              {
+                "carrier": true,
+                "collisions": "14",
+                "device_backed_ethernet": true,
+                "duplex": "full",
+                "interface": "eth0",
+                "rx_dropped": "4",
+                "rx_errors": "9007199254740993",
+                "rx_fifo": "5",
+                "speed_mbps": 1000,
+                "tx_carrier_errors": "18446744073709551615",
+                "tx_dropped": "12",
+                "tx_errors": "11",
+                "tx_fifo": "13"
+              }
+            ],
+            "status": "observed",
+            "total_interfaces": 1
+          },
+          "link_errors_uptime_s": 1.001,
+          "routing_status": {
+            "rows": [
+              {
+                "available": false,
+                "default_ipv4": true,
+                "default_ipv6": false,
+                "device": "eth0",
+                "interface": "wan",
+                "pending": false,
+                "protocol": "pppoe",
+                "up": true,
+                "uptime_s": 100
+              },
+              {
+                "handshake_status": "observed",
+                "interface": "vpn",
+                "peers": 0,
+                "peers_ever_handshaken": 0,
+                "peers_never_handshaken": 0,
+                "peers_recent_handshake": 0,
+                "protocol": "wireguard",
+                "up": true
+              },
+              {
+                "default_ipv6": true,
+                "interface": "wwan",
+                "protocol": "dhcp"
+              }
+            ],
+            "status": "observed",
+            "total_interfaces": 3
+          },
+          "routing_status_uptime_s": 1
+        },
+        "status": "partial",
+        "stream": "routing"
+      },
+      "label": "routing #8 partial",
+      "replay_equal": true,
+      "source_sha256": "84cd6ccb1e71360a90147343f3582e30ec3e10c84d6eea4f34085201272fd379"
+    },
+    "ui03/process-memory/process-memory-witness.json#0": {
+      "item": {
+        "detail": {
+          "process_accounting": {
+            "measured_pss_kb": 20,
+            "observed": 5,
+            "omitted": 1,
+            "pss_measured": 1,
+            "rss_kb": 240,
+            "scanned": 4
+          },
+          "process_group_omitted_count": 0,
+          "process_group_omitted_pss_kb": 0,
+          "process_group_omitted_rss_kb": 0,
+          "process_groups": [
+            {
+              "count": 3,
+              "kind": "service",
+              "members": [
+                {
+                  "name": "root",
+                  "pid": 2,
+                  "ppid": 1,
+                  "pss_kb": 20,
+                  "rss_kb": 100,
+                  "uss_kb": 5
+                },
+                {
+                  "name": "child",
+                  "pid": 3,
+                  "ppid": 2,
+                  "pss_kb": null,
+                  "rss_kb": 80,
+                  "uss_kb": null
+                },
+                {
+                  "name": "task",
+                  "pid": 5,
+                  "ppid": 3,
+                  "pss_kb": null,
+                  "rss_kb": 20,
+                  "uss_kb": null
+                }
+              ],
+              "name": "dnsmasq",
+              "package": "dnsmasq-full-2.92.1.4-r1",
+              "pss_count": 1,
+              "pss_kb": 20,
+              "rss_kb": 200
+            },
+            {
+              "count": 1,
+              "kind": "process",
+              "members": [
+                {
+                  "name": "reused",
+                  "pid": 4,
+                  "ppid": 2,
+                  "pss_kb": null,
+                  "rss_kb": 40,
+                  "uss_kb": null
+                }
+              ],
+              "name": "reused",
+              "package": null,
+              "pss_count": 0,
+              "pss_kb": null,
+              "rss_kb": 40
+            }
+          ],
+          "processes": [
+            {
+              "name": "root",
+              "pid": 2,
+              "ppid": 1,
+              "private_hugetlb_kb": 0,
+              "pss_anon_kb": 10,
+              "pss_file_kb": 9,
+              "pss_kb": 20,
+              "pss_shmem_kb": 1,
+              "rss_kb": 100,
+              "swap_kb": 4,
+              "swap_pss_kb": 0,
+              "uss_kb": 5
+            },
+            {
+              "name": "child",
+              "pid": 3,
+              "ppid": 2,
+              "private_hugetlb_kb": null,
+              "pss_anon_kb": null,
+              "pss_file_kb": null,
+              "pss_kb": null,
+              "pss_shmem_kb": null,
+              "rss_kb": 80,
+              "swap_kb": null,
+              "swap_pss_kb": null,
+              "uss_kb": null
+            },
+            {
+              "name": "reused",
+              "pid": 4,
+              "ppid": 2,
+              "private_hugetlb_kb": null,
+              "pss_anon_kb": null,
+              "pss_file_kb": null,
+              "pss_kb": null,
+              "pss_shmem_kb": null,
+              "rss_kb": 40,
+              "swap_kb": null,
+              "swap_pss_kb": null,
+              "uss_kb": null
+            },
+            {
+              "name": "task",
+              "pid": 5,
+              "ppid": 3,
+              "private_hugetlb_kb": null,
+              "pss_anon_kb": null,
+              "pss_file_kb": null,
+              "pss_kb": null,
+              "pss_shmem_kb": null,
+              "rss_kb": 20,
+              "swap_kb": null,
+              "swap_pss_kb": null,
+              "uss_kb": null
+            }
+          ],
+          "processes_uptime_s": 1
+        },
+        "status": "partial",
+        "stream": "process_memory"
+      },
+      "label": "process-memory #1 partial",
+      "replay_equal": true,
+      "source_sha256": "f7586cf8483c04ab2069694ef04c342b91a820e250e55f64575d6649e43988bc"
+    },
+    "ui03/process-memory/process-memory-witness.json#3": {
+      "item": {
+        "detail": {
+          "process_accounting": {
+            "reason": "scan timed out or unavailable"
+          },
+          "process_groups": [],
+          "processes": [],
+          "processes_uptime_s": 1
+        },
+        "status": "unavailable",
+        "stream": "process_memory"
+      },
+      "label": "process-memory #4 unavailable",
+      "replay_equal": true,
+      "source_sha256": "ed47e1765f53bdc74f0e299f7150603e9bf56855ccdede604f9d1b1cf48fee44"
+    },
+    "ui03/process-memory/process-memory-witness.json#4": {
+      "item": {
+        "detail": {
+          "process_accounting": {
+            "measured_pss_kb": null,
+            "observed": 260,
+            "omitted": 4,
+            "pss_measured": 0,
+            "rss_kb": 288640,
+            "scanned": 256
+          },
+          "process_group_omitted_count": 248,
+          "process_group_omitted_pss_kb": null,
+          "process_group_omitted_rss_kb": 278628,
+          "process_groups": [
+            {
+              "count": 1,
+              "kind": "process",
+              "members": [],
+              "name": "worker255-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "package": null,
+              "pss_count": 0,
+              "pss_kb": null,
+              "rss_kb": 1255
+            },
+            {
+              "count": 1,
+              "kind": "process",
+              "members": [],
+              "name": "worker254-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "package": null,
+              "pss_count": 0,
+              "pss_kb": null,
+              "rss_kb": 1254
+            },
+            {
+              "count": 1,
+              "kind": "process",
+              "members": [],
+              "name": "worker253-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "package": null,
+              "pss_count": 0,
+              "pss_kb": null,
+              "rss_kb": 1253
+            },
+            {
+              "count": 1,
+              "kind": "process",
+              "members": [],
+              "name": "worker252-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "package": null,
+              "pss_count": 0,
+              "pss_kb": null,
+              "rss_kb": 1252
+            },
+            {
+              "count": 1,
+              "kind": "process",
+              "members": [],
+              "name": "worker251-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "package": null,
+              "pss_count": 0,
+              "pss_kb": null,
+              "rss_kb": 1251
+            },
+            {
+              "count": 1,
+              "kind": "process",
+              "members": [],
+              "name": "worker250-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "package": null,
+              "pss_count": 0,
+              "pss_kb": null,
+              "rss_kb": 1250
+            },
+            {
+              "count": 1,
+              "kind": "process",
+              "members": [],
+              "name": "worker249-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "package": null,
+              "pss_count": 0,
+              "pss_kb": null,
+              "rss_kb": 1249
+            },
+            {
+              "count": 1,
+              "kind": "process",
+              "members": [],
+              "name": "worker248-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "package": null,
+              "pss_count": 0,
+              "pss_kb": null,
+              "rss_kb": 1248
+            }
+          ],
+          "processes": [
+            {
+              "name": "worker255-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "pid": 257,
+              "ppid": 1,
+              "private_hugetlb_kb": null,
+              "pss_anon_kb": null,
+              "pss_file_kb": null,
+              "pss_kb": null,
+              "pss_shmem_kb": null,
+              "rss_kb": 1255,
+              "swap_kb": null,
+              "swap_pss_kb": null,
+              "uss_kb": null
+            },
+            {
+              "name": "worker254-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "pid": 256,
+              "ppid": 1,
+              "private_hugetlb_kb": null,
+              "pss_anon_kb": null,
+              "pss_file_kb": null,
+              "pss_kb": null,
+              "pss_shmem_kb": null,
+              "rss_kb": 1254,
+              "swap_kb": null,
+              "swap_pss_kb": null,
+              "uss_kb": null
+            },
+            {
+              "name": "worker253-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "pid": 255,
+              "ppid": 1,
+              "private_hugetlb_kb": null,
+              "pss_anon_kb": null,
+              "pss_file_kb": null,
+              "pss_kb": null,
+              "pss_shmem_kb": null,
+              "rss_kb": 1253,
+              "swap_kb": null,
+              "swap_pss_kb": null,
+              "uss_kb": null
+            },
+            {
+              "name": "worker252-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "pid": 254,
+              "ppid": 1,
+              "private_hugetlb_kb": null,
+              "pss_anon_kb": null,
+              "pss_file_kb": null,
+              "pss_kb": null,
+              "pss_shmem_kb": null,
+              "rss_kb": 1252,
+              "swap_kb": null,
+              "swap_pss_kb": null,
+              "uss_kb": null
+            }
+          ],
+          "processes_uptime_s": 1
+        },
+        "status": "partial",
+        "stream": "process_memory"
+      },
+      "label": "process-memory #5 partial",
+      "replay_equal": true,
+      "source_sha256": "0bd0bb91d1ac19943e3440d8681bda0da60a6cb15cfe33f43a6cc5d2a2903275"
+    },
+    "ui03/qdisc-positive-cake/witness.json#0": {
+      "item": {
+        "detail": {
+          "qdisc_incomplete": true,
+          "qdisc_status": "observed",
+          "qdisc_uptime_s": 1,
+          "qdiscs": [
+            {
+              "attachment": "root",
+              "backlog_bytes": "1500",
+              "backlog_packets": "2",
+              "bandwidth_bps": 30000000,
+              "bytes": "9007199254740993",
+              "capacity_estimate_bps": 32000000,
+              "drops": "4",
+              "ecn_marks": null,
+              "handle": "1:",
+              "interface": "ifb4wan",
+              "kind": "cake",
+              "max_tin_avg_delay_ms": 2,
+              "max_tin_peak_delay_ms": 5,
+              "overlimits": "6",
+              "packets": "4294967298",
+              "rate_mode": "kernel_autorate_ingress",
+              "requeues": "5"
+            },
+            {
+              "attachment": "parent",
+              "backlog_bytes": "1500",
+              "backlog_packets": "2",
+              "bandwidth_bps": null,
+              "bytes": "9007199254740993",
+              "capacity_estimate_bps": null,
+              "drops": "4",
+              "ecn_marks": "9",
+              "handle": "0:",
+              "interface": "eth0",
+              "kind": "fq_codel",
+              "max_tin_avg_delay_ms": null,
+              "max_tin_peak_delay_ms": null,
+              "overlimits": "6",
+              "packets": "4294967298",
+              "rate_mode": "unknown",
+              "requeues": "5"
+            }
+          ]
+        },
+        "status": "partial",
+        "stream": "sqm"
+      },
+      "label": "qdisc #1 partial",
+      "replay_equal": true,
+      "source_sha256": "98c2462e8856b4562dca78b754641c961e99ae5ea6e5390d2f5e90b295ab36d1"
+    },
+    "ui03/qdisc-positive-cake/witness.json#1": {
+      "item": {
+        "detail": {
+          "cake_tins": {
+            "queue_count": 1,
+            "queues": [
+              {
+                "handle": "1:",
+                "interface": "ifb4wan",
+                "tins": [
+                  {
+                    "avg_delay_ms": 1,
+                    "bytes": "9007199254740993",
+                    "drops": "0",
+                    "ecn_marks": "0",
+                    "name": "Bulk",
+                    "packets": "1",
+                    "peak_delay_ms": 3
+                  },
+                  {
+                    "avg_delay_ms": 1.5,
+                    "bytes": "9007199254740994",
+                    "drops": "1",
+                    "ecn_marks": "0",
+                    "name": "Best Effort",
+                    "packets": "2",
+                    "peak_delay_ms": 4
+                  },
+                  {
+                    "avg_delay_ms": 2,
+                    "bytes": "9007199254740995",
+                    "drops": "2",
+                    "ecn_marks": "0",
+                    "name": "Voice",
+                    "packets": "3",
+                    "peak_delay_ms": 5
+                  }
+                ]
+              }
+            ],
+            "reported_count": 1
+          },
+          "cake_tins_uptime_s": 1
+        },
+        "status": "partial",
+        "stream": "cake_tins"
+      },
+      "label": "qdisc #2 partial",
+      "replay_equal": true,
+      "source_sha256": "dc8d7b32dc3e9d2bfd07695719f9ed437344b678a5577465cb5bdaf3bc184362"
+    },
+    "ui03/qdisc-positive-cake/witness.json#2": {
+      "item": {
+        "detail": {
+          "qdisc_status": "oversize",
+          "qdisc_uptime_s": 1,
+          "qdiscs": null
+        },
+        "status": "unavailable",
+        "stream": "sqm"
+      },
+      "label": "qdisc #3 unavailable",
+      "replay_equal": true,
+      "source_sha256": "4576081cf5ea152a70dbc64e21518fedf2329eb9019e8632246136f7d0c7275d"
+    },
+    "ui03/qdisc-positive-cake/witness.json#4": {
+      "item": {
+        "detail": {
+          "cake_tins": {
+            "queue_count": 0,
+            "queues": [],
+            "reported_count": 0
+          },
+          "cake_tins_uptime_s": 1
+        },
+        "status": "partial",
+        "stream": "cake_tins"
+      },
+      "label": "qdisc #5 partial",
+      "replay_equal": true,
+      "source_sha256": "71ce01dbf196b579b034bc3de70cc7bc5b81e1f1e7fdba47cfe058f107ffb893"
+    },
+    "ui03/services-connectivity-positive/witness.json#0": {
+      "item": {
+        "detail": {
+          "cake_autorate_changes": {
+            "last_requested_kbps": 27000,
+            "record_age_s": 1,
+            "status": "observed",
+            "tail_attempts": 2
+          },
+          "cake_autorate_config": {
+            "download": {
+              "base_kbps": 25000,
+              "max_kbps": 95000,
+              "min_kbps": 10000
+            },
+            "status": "observed",
+            "upload": {
+              "base_kbps": 25000,
+              "max_kbps": 90000,
+              "min_kbps": 10000
+            }
+          },
+          "cake_autorate_summary": {
+            "download": {
+              "achieved_kbps": 5000,
+              "average_owd_delta_us": -50,
+              "controller_rate_kbps": 25000,
+              "delay_count": 3
+            },
+            "record_age_s": 3,
+            "status": "observed",
+            "upload": {
+              "achieved_kbps": 0,
+              "average_owd_delta_us": 700,
+              "controller_rate_kbps": 24000,
+              "delay_count": 2
+            }
+          },
+          "service_checks": {
+            "adblock-fast": "procd_status_transition",
+            "firewall": "nft_table_present"
+          },
+          "services": {
+            "adblock-fast": null,
+            "cake-autorate": true,
+            "dnsmasq": true,
+            "firewall": true,
+            "odhcpd": false,
+            "sysntpd": null
+          },
+          "source_uptime_s": 1
+        },
+        "status": "partial",
+        "stream": "services"
+      },
+      "label": "services #1 partial",
+      "replay_equal": true,
+      "source_sha256": "59350fdc9926fc76cdadac50087b88151229e6344a667cdfa5669e4e7fea0d54"
+    },
+    "ui03/services-connectivity-positive/witness.json#1": {
+      "item": {
+        "detail": {
+          "service_checks": {
+            "adblock-fast": "procd_status_unavailable",
+            "firewall": "nft_query_unknown"
+          },
+          "services": {
+            "adblock-fast": null,
+            "dnsmasq": null,
+            "firewall": null
+          },
+          "source_uptime_s": 2
+        },
+        "status": "unavailable",
+        "stream": "services"
+      },
+      "label": "services #2 unavailable",
+      "replay_equal": true,
+      "source_sha256": "2631885430314314ab55c40e83deec33f231805939385f36085d09175306a32f"
+    },
+    "ui03/services-connectivity-positive/witness.json#2": {
+      "item": {
+        "detail": {
+          "service_checks": {
+            "adblock-fast": "procd_status_failed",
+            "firewall": "nft_table_absent"
+          },
+          "services": {
+            "adblock-fast": false,
+            "dnsmasq": null,
+            "firewall": false
+          },
+          "source_uptime_s": 2
+        },
+        "status": "partial",
+        "stream": "services"
+      },
+      "label": "services #3 partial",
+      "replay_equal": true,
+      "source_sha256": "d85c8ec129ea812b9f8c2480ef1bf298c583404e15d4436579d922d927fd8cb9"
+    },
+    "ui06-event-chain.nt6VHgyO/hardware-positive/witness.json#0": {
+      "item": {
+        "detail": {
+          "conntrack_events": {
+            "complete": true,
+            "counters": {
+              "drop": "4",
+              "insert_failed": "8589934590",
+              "invalid": "6"
+            },
+            "cpu_rows": 2
+          },
+          "cpu_frequency": [
+            {
+              "policy": "policy0",
+              "scaling_cur_freq": 1800000
+            }
+          ],
+          "cpu_softirq": {
+            "NET_RX": "9007199254740994",
+            "NET_TX": "1"
+          },
+          "diagnostic_uptime_s": 2,
+          "hardware": {
+            "irq_cpu_count": 2,
+            "irq_cpu_ids": [
+              3,
+              0
+            ],
+            "irq_invalid": 0,
+            "irq_omitted": 0,
+            "irq_rows": [
+              {
+                "action": "ce1",
+                "counts": [
+                  "105",
+                  "9007199254741003"
+                ],
+                "delta": [
+                  null,
+                  null
+                ],
+                "irq": 97
+              },
+              {
+                "action": "DP_EXT_IRQ_0",
+                "counts": [
+                  "2",
+                  "5"
+                ],
+                "delta": [
+                  null,
+                  null
+                ],
+                "irq": 101
+              }
+            ],
+            "irq_window_s": null
+          },
+          "hardware_uptime_s": 2,
+          "steering": {
+            "irqs": [
+              {
+                "effective_affinity_list": "0",
+                "irq": 97,
+                "smp_affinity_list": "0-3"
+              },
+              {
+                "irq": 101
+              }
+            ],
+            "queue_files_reported": 1,
+            "queue_files_seen": 2,
+            "queues": [
+              {
+                "interface": "eth0",
+                "queue": "rx-0",
+                "rps_cpus": "f"
+              }
+            ]
+          },
+          "steering_uptime_s": 2
+        },
+        "status": "partial",
+        "stream": "hardware"
+      },
+      "label": "observations #1 partial",
+      "replay_equal": true,
+      "source_sha256": "1805c12466d3f36cc57709a58b1ef876447eb388af9186f5d1ba84ad5f7e0743"
+    },
+    "ui06-event-chain.nt6VHgyO/hardware-positive/witness.json#1": {
+      "item": {
+        "detail": {
+          "conntrack_events": {
+            "complete": true,
+            "counters": {
+              "drop": "4",
+              "insert_failed": "8589934590",
+              "invalid": "6"
+            },
+            "cpu_rows": 2
+          },
+          "cpu_frequency": [
+            {
+              "policy": "policy0",
+              "scaling_cur_freq": 1800000
+            }
+          ],
+          "cpu_softirq": {
+            "NET_RX": "9007199254740994",
+            "NET_TX": "1"
+          },
+          "diagnostic_uptime_s": 2,
+          "hardware": {
+            "irq_cpu_count": 2,
+            "irq_cpu_ids": [
+              3,
+              0
+            ],
+            "irq_invalid": 0,
+            "irq_omitted": 0,
+            "irq_rows": [
+              {
+                "action": "ce1",
+                "counts": [
+                  "105",
+                  "9007199254741003"
+                ],
+                "delta": [
+                  5,
+                  10
+                ],
+                "irq": 97
+              },
+              {
+                "action": "DP_EXT_IRQ_0",
+                "counts": [
+                  "2",
+                  "5"
+                ],
+                "delta": [
+                  null,
+                  3
+                ],
+                "irq": 101
+              }
+            ],
+            "irq_window_s": 1
+          },
+          "hardware_uptime_s": 2,
+          "steering": {
+            "irqs": [
+              {
+                "effective_affinity_list": "0",
+                "irq": 97,
+                "smp_affinity_list": "0-3"
+              },
+              {
+                "irq": 101
+              }
+            ],
+            "queue_files_reported": 1,
+            "queue_files_seen": 2,
+            "queues": [
+              {
+                "interface": "eth0",
+                "queue": "rx-0",
+                "rps_cpus": "f"
+              }
+            ]
+          },
+          "steering_uptime_s": 2
+        },
+        "status": "partial",
+        "stream": "hardware"
+      },
+      "label": "observations #2 partial",
+      "replay_equal": true,
+      "source_sha256": "234ac874c37d19bd1d28605272875644bea340fccacaab277878a31494db0e4b"
+    }
+  },
+  "scope": "Privacy-reduced selected original C TEST field-value fixtures, no actual router personal data or hosted readings"
+}
