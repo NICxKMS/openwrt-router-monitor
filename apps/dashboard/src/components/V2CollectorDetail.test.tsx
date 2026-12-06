@@ -285,3 +285,65 @@ it('keeps a compact radio summary and complete survey evidence separate',()=>{
  expect(clients.getByRole('rowheader',{name:first})).toBeTruthy();
  expect(clients.getByRole('rowheader',{name:second})).toBeTruthy();
 });
+
+it('keeps unavailable band intent explicit and restores it visibly when reported again',()=>{
+ const a='a'.repeat(32),b='b'.repeat(32);
+ const radio=(name:string,frequency:number,client_id:string)=>({name,frequency,stations_available:true,stations:1,clients:[{client_id}],survey:{}});
+ const r0=radio('wlan0',2412,a),r1=radio('wlan1',5180,b);
+ const detail=(radios:typeof r0[])=>({wifi:{available:true,radios},wifi_uptime_s:10});
+ const {rerender}=render(<V2CollectorDetail stream="wifi" productMode detail={detail([r0,r1])}/>);
+ fireEvent.change(screen.getByLabelText('Client band'),{target:{value:'5 GHz'}});
+ rerender(<V2CollectorDetail stream="wifi" productMode detail={detail([r0])}/>);
+ expect(screen.getByText(/Requested band 5 GHz unavailable; showing all bands/)).toBeTruthy();
+ expect((screen.getByLabelText('Client band') as HTMLSelectElement).value).toBe('5 GHz');
+ rerender(<V2CollectorDetail stream="wifi" productMode detail={detail([r0,r1])}/>);
+ expect(screen.getByText(/Applied band: 5 GHz/)).toBeTruthy();
+ expect(within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'})).getAllByRole('row')).toHaveLength(2);
+});
+it('counts radio associations separately and preserves full IDs in exact details',()=>{
+ const id='d'.repeat(32),other='e'.repeat(32);
+ const radio=(name:string,ids:string[])=>({name,stations_available:true,stations:ids.length,clients:ids.map(client_id=>({client_id})),survey:{}});
+ render(<V2CollectorDetail stream="wifi" productMode clientNames={{[id]:'Phone'}} detail={{wifi:{available:true,radios:[radio('wlan0',[id,other]),radio('wlan1',[id])]},wifi_uptime_s:10}}/>);
+ expect(screen.getByText(/3 reported radio associations · 2 distinct reported pseudonymous IDs/)).toBeTruthy();
+ const detail=screen.getByText('Exact client counters and PHY details').closest('details')!;
+ expect(detail.open).toBe(false); detail.open=true;
+ const table=within(screen.getByRole('table',{name:'Exact reported client details'}));
+ expect(table.getAllByRole('rowheader',{name:id})).toHaveLength(2);
+ expect(table.getByRole('rowheader',{name:other})).toBeTruthy();
+ expect(table.getAllByText('Phone',{exact:true})).toHaveLength(2);
+});
+it('places unrecognized retained payload behind deliberate raw inspection',()=>{
+ render(<V2CollectorDetail stream="wifi" productMode detail={{unexpected_fixture:true}}/>);
+ expect(screen.getByText(/Structured summary unavailable/)).toBeTruthy();
+ const details=screen.getByText('Raw retained detail').closest('details')!;
+ expect(details.open).toBe(false);
+ details.open=true;
+ expect(within(details).getByRole('region',{name:'Raw retained detail scroll area'}).textContent).toContain('unexpected_fixture');
+});
+
+it('preserves positive sub-Mbps link intervals, sorts without display rounding, and distinguishes missing from zero',()=>{
+ const small='a'.repeat(32),large='b'.repeat(32),zero='c'.repeat(32),unknown='d'.repeat(32);
+ const clients=[{client_id:small,rx_bytes:'1',rx_bytes_delta:'1',interval_s:60},{client_id:large,rx_bytes:'2',rx_bytes_delta:'2',interval_s:60},{client_id:zero,rx_bytes:'0',rx_bytes_delta:'0',interval_s:60},{client_id:unknown}];
+ render(<V2CollectorDetail stream="wifi" productMode detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:4,clients,survey:{}}]},wifi_uptime_s:10}}/>);
+ fireEvent.change(screen.getByLabelText('Sort Wi-Fi clients'),{target:{value:'rx'}});
+ const rows=within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'})).getAllByRole('row').slice(1);
+ expect(rows.map(r=>within(r).getByRole('rowheader').textContent)).toEqual([large.slice(0,12),small.slice(0,12),zero.slice(0,12),unknown.slice(0,12)]);
+ expect(rows[0].textContent).toContain('0.27 bps');
+ expect(rows[1].textContent).toContain('0.13 bps');
+ expect(rows[2].textContent).toContain('0 Mbps');
+ expect(rows[3].textContent).toContain('Not reported');
+});
+
+it('summarizes unavailable IRQ intervals while retaining exact rows and independent frequency evidence',()=>{
+ const {rerender}=render(<V2CollectorDetail stream="hardware" productMode detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['18446744073709551615','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ expect(screen.getByText(/No comparable interrupt interval counts reported/)).toBeTruthy();
+ expect(screen.getByText('CPU frequency policy measurements not reported.')).toBeTruthy();
+ const exact=screen.getByText('Exact interrupt interval rows').closest('details')!;
+ expect(exact.open).toBe(false);exact.open=true;
+ expect(within(exact).getAllByText('Not reported')).toHaveLength(2);
+ rerender(<V2CollectorDetail stream="hardware" productMode detail={{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,cpu_frequency:[{policy:'policy0',scaling_cur_freq:1800000,scaling_min_freq:600000,scaling_max_freq:2200000}]}}/>);
+ expect(screen.getByRole('table',{name:'Reported CPU frequency policies'})).toBeTruthy();
+ const frequency=screen.getByText('Exact CPU frequency policies (kHz)').closest('details')!;
+ frequency.open=true;
+ expect(within(frequency).getByRole('table').textContent).toContain((1800000).toLocaleString());
+});

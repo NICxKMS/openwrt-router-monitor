@@ -1,5 +1,5 @@
-import {useEffect,useState} from 'react';
-import {Activity,ArrowDown,ArrowUp,ArrowUpRight,Cloud,Cpu,MemoryStick,Radio,Thermometer,Wifi,History,CalendarDays,ChevronDown} from 'lucide-react';
+import {useEffect,useId,useRef,useState} from 'react';
+import {Activity,ArrowDown,ArrowUp,ArrowUpRight,Cloud,Cpu,MemoryStick,Radio,Thermometer,Wifi,History,CalendarDays} from 'lucide-react';
 import V2SessionTrends from './V2SessionTrends';
 import type {Overview} from '@nicx/shared/v2/overview';
 import {monthlyUsageSchema} from '@nicx/shared/v2/billing';
@@ -8,29 +8,34 @@ import {ownerApi,db} from '../lib/client';
 import {useV2Query} from '../lib/query';
 import {useDisplayTime} from '../lib/v2-timezone';
 import {displayUsage} from './v2-analytics-format';
-import {formatMbps,quotaUsage} from '../lib/v2-display-rate';
+import {formatMeasuredRate,quotaUsage} from '../lib/v2-display-rate';
 import {availableMemory,healthEvidence,billingEvidence} from '../lib/v2-evidence';
-import {coreValues,currentSelective,intervalMbps,measuredInterval,observationState} from '../lib/v2-live';
+import {coreValues,currentSelective,measuredInterval,observationState} from '../lib/v2-live';
 import type {ViewIntent} from '../lib/v2-view-intent';
 import {Button,QueryState} from './ui/primitives';
 
 export type NavigateProduct=(view:ViewIntent)=>void;
 const fmt=(v:unknown,unit:string)=>typeof v==='number'&&Number.isFinite(v)?v.toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit:'—';
 export function EvidenceStatus({overview,current,go,showActions=true,compact=false}:{overview:Overview;current:boolean;go:NavigateProduct;showActions?:boolean;compact?:boolean}){
- const when=useDisplayTime(),e=healthEvidence(overview,current);
+ const when=useDisplayTime(),e=healthEvidence(overview,current),evidenceId=useId();
  const probeText=(e.internet.fresh?'':'Last report: ')+e.internet.text;
  const reportingText=(current?'':'Last report: ')+e.reporting.text;
  const maintenanceText=(current?'':'Last report: ')+e.maintenance.text;
  const probeDetail=(e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms'))+' · '+e.internet.reason;
  if(compact&&showActions)return <section className="ops-health-quick" aria-label="Connection and reporting health">
-  <Button className="ops-health-link" variant="ghost" onClick={()=>go({page:'Network',section:'internet'})}>
-   <span className="ops-health-name"><Wifi size={15} aria-hidden="true"/>Internet probe</span>{' '}<strong data-tone={e.internet.tone}><span className="product-status-dot" aria-hidden="true"/>{probeText}</strong><ArrowUpRight size={15} aria-hidden="true"/><span className="sr-only"> Inspect probes</span>
-  </Button>
-  <Button className="ops-health-link" variant="ghost" onClick={()=>go({page:'Reporting'})}>
-   <span className="ops-health-name"><Radio size={15} aria-hidden="true"/>Router reporting</span>{' '}<strong data-tone={e.reporting.tone}><span className="product-status-dot" aria-hidden="true"/>{reportingText}</strong><ArrowUpRight size={15} aria-hidden="true"/><span className="sr-only"> Check reporting</span>
-  </Button>
+  <div className="ops-health-signals">
+   <button type="button" className="ops-health-cell ops-health-action" aria-label="Internet probe — Inspect probes" aria-describedby={evidenceId+'-probe'} onClick={()=>go({page:'Network',section:'internet'})}>
+    <span className="ops-health-label"><Wifi size={16} aria-hidden="true"/> Internet probe <ArrowUpRight size={14} aria-hidden="true"/></span>
+    <strong id={evidenceId+'-probe'} data-tone={e.internet.tone}>{probeText}</strong><span className="ops-health-qualifier">{e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms')}{!e.internet.fresh?' · Current reachability unconfirmed':''}</span>
+   </button>
+   <button type="button" className="ops-health-cell ops-health-action" aria-label="Router reporting — Check reporting" aria-describedby={evidenceId+'-reporting'} onClick={()=>go({page:'Reporting'})}>
+    <span className="ops-health-label"><Radio size={16} aria-hidden="true"/> Router reporting <ArrowUpRight size={14} aria-hidden="true"/></span>
+    <strong id={evidenceId+'-reporting'} data-tone={e.reporting.tone}>{reportingText}</strong>
+   </button>
+   <div className="ops-health-cell"><span className="ops-health-label"><Cloud size={16} aria-hidden="true"/> Cloud maintenance</span><strong data-tone={e.maintenance.tone}>{maintenanceText}</strong></div>
+  </div>
   <details className="ops-health-disclosure">
-   <summary className="ops-health-link"><span className="ops-health-name"><Cloud size={15} aria-hidden="true"/><span>Cloud maintenance <small>Health evidence</small></span></span><strong data-tone={e.maintenance.tone}><span className="product-status-dot" aria-hidden="true"/>{maintenanceText}</strong><ChevronDown size={15} aria-hidden="true"/></summary>
+   <summary>Health evidence</summary>
    <dl className="ops-health-evidence">
     <div><dt>Internet probe</dt><dd>{probeDetail}</dd></div>
     <div><dt>Router reporting</dt><dd>Last upload: {when(overview.live?.last_active_receipt_at)}</dd></div>
@@ -47,8 +52,8 @@ export function EvidenceStatus({overview,current,go,showActions=true,compact=fal
 export function VitalSummary({overview,area='all',current,go}:{overview:Overview;area?:'all'|'network'|'system';current:boolean;go:NavigateProduct}){
  const memory=availableMemory(overview),traffic=coreValues(overview,'traffic'),duration=measuredInterval(overview.live?.summary.traffic),cpu=coreValues(overview,'cpu')?.cpu_pct,temp=coreValues(overview,'temperature')?.temp_c,pressure=currentSelective(overview,'pressure');
  const metrics=[
-  {stream:'traffic',icon:ArrowDown,name:'Download',value:formatMbps(intervalMbps(traffic?.rx_bytes_delta,duration)),rawRate:intervalMbps(traffic?.rx_bytes_delta,duration),hint:duration===null?'Measured interval unknown':duration+' s measured interval'},
-  {stream:'traffic',icon:ArrowUp,name:'Upload',value:formatMbps(intervalMbps(traffic?.tx_bytes_delta,duration)),rawRate:intervalMbps(traffic?.tx_bytes_delta,duration),hint:duration===null?'Measured interval unknown':duration+' s measured interval'},
+  {stream:'traffic',icon:ArrowDown,name:'Download',value:formatMeasuredRate(traffic?.rx_bytes_delta,duration),rawBytes:traffic?.rx_bytes_delta,hint:duration===null?'Measured interval unknown':duration+' s measured interval'},
+  {stream:'traffic',icon:ArrowUp,name:'Upload',value:formatMeasuredRate(traffic?.tx_bytes_delta,duration),rawBytes:traffic?.tx_bytes_delta,hint:duration===null?'Measured interval unknown':duration+' s measured interval'},
   {stream:'memory',icon:MemoryStick,gauge:memory?100*memory.availableKiB/memory.totalKiB:null,name:'Available RAM',value:memory?fmt(memory.availableKiB/1024,'MiB'):'—',hint:memory?'of '+fmt(memory.totalKiB/1024,'MiB')+' Linux-managed':'Managed memory unavailable'},
   {stream:'cpu',icon:Cpu,gauge:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu:null,name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?fmt(cpu,'%'):'—',hint:'Overall utilization'},
   {stream:'pressure',icon:Activity,name:'Memory pressure',value:fmt(pressure?.psi_full_avg10,'%'),hint:'PSI full avg10 · some '+fmt(pressure?.psi_some_avg10,'%')},
@@ -61,9 +66,9 @@ export function VitalSummary({overview,area='all',current,go}:{overview:Overview
    <div className="product-vital-head">
     <Button className="product-icon-link" variant="ghost" aria-label={"View "+m.name+" history"} onClick={()=>go({page:"Explore",stream:m.stream,...(m.name==="Upload"||m.name==="Memory pressure"?{chartMetric:"secondary" as const}:{})})}><span className="ops-vital-label"><m.icon size={17} aria-hidden="true"/> {m.name}</span><ArrowUpRight size={17} aria-hidden="true"/></Button>
    </div>
-   <strong>{m.value}</strong>{"rawRate" in m&&m.rawRate!=null&&(Number(m.rawRate)>=1000||m.value.startsWith("≈"))&&<span className="small muted ops-exact-rate">Interval rate: {m.rawRate} Mbps</span>}
+   <strong>{m.value}</strong>{"rawBytes" in m&&m.rawBytes!=null&&duration!==null&&<span className="small muted ops-exact-rate">{m.rawBytes} B over {duration} s (exact interval)</span>}
    {"gauge" in m&&m.gauge!=null&&<progress className="product-vital-meter" data-confirmed={normal||undefined} max={100} value={m.gauge} aria-label={m.name==="Available RAM"?"Available share of managed RAM":"CPU utilization"}/>}
-   <span className="small muted">{m.hint}</span>
+   {!("rawBytes" in m&&m.rawBytes!=null&&duration!==null)&&<span className="small muted">{m.hint}</span>}
    <span className="small muted product-vital-provenance" data-current={normal||undefined}>{normal?'Reported '+(state.ageMs===null?'at unknown time':state.ageMs<60000?Math.floor(state.ageMs/1000)+'s before snapshot':Math.floor(state.ageMs/60000)+'m before snapshot'):state.quality+' · '+(state.policy==='disabled'?'Disabled by reported policy':state.freshness)+(current?'':' · retained read')}</span>
   </div>;
  };
@@ -86,19 +91,20 @@ function BillingPreview({id,manual,go}:{id:string;manual:number;go:NavigateProdu
  useEffect(()=>{const timer=setInterval(()=>{if(document.visibilityState==='visible')setClock(Date.now());},30000);const resume=()=>setClock(Date.now());document.addEventListener('visibilitychange',resume);return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',resume);};},[]);
  const data=q.data,coverage=data?billingEvidence(data.current):null,expired=!!data&&(clock>=Date.parse(data.end_at)||clock<Date.parse(data.start_at)),total=data?.current.rx_bytes_exact!=null&&data.current.tx_bytes_exact!=null?String(BigInt(data.current.rx_bytes_exact)+BigInt(data.current.tx_bytes_exact)):null;
  const quota=data?.policy_scope==='combined'&&data.quota_gb!=null&&total!==null?quotaUsage(total,data.quota_gb):null;
- return <section className="product-preview" aria-label="Current billing cycle"><div className="product-section-title"><CalendarDays size={20} aria-hidden="true"/><div><h3>Current billing cycle</h3><p className="small muted">Combined WAN ledger</p></div></div><QueryState {...q}>{data&&<>{expired?<p className="notice warn">The billing period has changed or the clock is uncertain. Refresh usage.</p>:<><strong className="product-total">{displayUsage(total)}</strong><p>Recorded combined WAN usage · {data.start_date} → {data.end_date} (end exclusive)</p><div className="product-billing-split"><div><span><ArrowDown size={15} aria-hidden="true"/> Download</span><strong>{displayUsage(data.current.rx_bytes_exact)}</strong></div><div><span><ArrowUp size={15} aria-hidden="true"/> Upload</span><strong>{displayUsage(data.current.tx_bytes_exact)}</strong></div></div>{total!==null&&BigInt(total)>0n&&<div className="product-traffic-share" aria-hidden="true"><span style={{width:Number(BigInt(data.current.rx_bytes_exact!)*10000n/BigInt(total))/100+"%"}}/><span style={{flex:1}}/></div>}{quota&&<><progress max={100} value={quota.progress} aria-label="Known usage as a share of configured quota"/><p className="small muted">{quota.label} recorded · Configured quota {data.quota_gb} GB</p></>}<p className="small muted">Billing timezone: {data.timezone}</p>
- <p className="small muted">{coverage?.rx!=null&&coverage.tx!=null?'Reported elapsed-time coverage: download '+coverage.rx.toFixed(2)+'% · upload '+coverage.tx.toFixed(2)+'%':'Reported wall-time coverage unavailable.'}{coverage?.limited?' Coverage is retention or fragmentation limited.':''}</p>
+ return <section className="product-preview" aria-label="Current billing cycle"><div className="product-section-title"><CalendarDays size={20} aria-hidden="true"/><div><h3>Current billing cycle</h3><p className="small muted">Combined WAN ledger</p></div></div><QueryState {...q}>{data&&<>{expired?<p className="notice warn">The billing period has changed or the clock is uncertain. Refresh usage.</p>:<><p>Recorded combined WAN usage · {data.start_date} → {data.end_date} (end exclusive)</p><strong className="product-total">{displayUsage(total)}</strong><p>Recorded only, not an ISP meter. {coverage?.limited?"Coverage is retention or fragmentation limited.":""}</p><p>Reported elapsed-time coverage: download {coverage?.rxLabel??"Not reported"} · upload {coverage?.txLabel??"Not reported"}.</p><div className="product-billing-split"><div><span><ArrowDown size={15} aria-hidden="true"/> Download</span><strong>{displayUsage(data.current.rx_bytes_exact)}</strong></div><div><span><ArrowUp size={15} aria-hidden="true"/> Upload</span><strong>{displayUsage(data.current.tx_bytes_exact)}</strong></div></div>{total!==null&&BigInt(total)>0n&&<div className="product-traffic-share" aria-hidden="true"><span style={{width:Number(BigInt(data.current.rx_bytes_exact!)*10000n/BigInt(total))/100+"%"}}/><span style={{flex:1}}/></div>}{quota&&<><progress max={100} value={quota.progress} aria-label="Known usage as a share of configured quota"/><p className="small muted">{quota.label} recorded · Configured quota {data.quota_gb} GB</p></>}<p className="small muted">Billing timezone: {data.timezone}</p>
+
  {(coverage?.boundary||coverage?.unallocated)&&<p className="notice warn">Some bytes cannot be allocated exactly to this period. See Usage for accounting evidence.</p>}
- <p className="small muted">Not an ISP meter. Missing or uncertain intervals can understate usage.</p></>}<p className="small muted">Read {when(q.refreshedAt)}</p></>}</QueryState><div className="product-actions">{expired&&<Button onClick={()=>{setClock(Date.now());setReload(v=>v+1);}}>Refresh usage</Button>}<Button onClick={()=>go({page:'Usage',section:'period',cycle:true})}>View billing cycle</Button></div></section>;
+ <p className="small muted">Missing or uncertain intervals can understate usage.</p></>}<p className="small muted">Read {when(q.refreshedAt)}</p></>}</QueryState><div className="product-actions">{expired&&<Button onClick={()=>{setClock(Date.now());setReload(v=>v+1);}}>Refresh usage</Button>}<Button onClick={()=>go({page:'Usage',section:'period',cycle:true})}>View billing cycle</Button></div></section>;
 }
 const incidentNames:Record<string,string>={cpu:'CPU utilization',memory:'Memory utilization',mem_available_kb:'Available memory',temperature:'Temperature',latency_ms:'Probe latency',loss_pct:'Probe packet loss',memory_psi_full_avg10:'Memory pressure',conntrack_pct:'Connection tracking utilization',offline:'Missing router receipt',cloud_gap:'Cloud maintenance delay',reboot:'Router reboot',oom:'Kernel OOM report',allocation_failure:'Kernel allocation failure',ath11k:'Wireless driver incident',billing_quota:'Billing quota reached',reachability_ipv4:'IPv4 probe failure',reachability_ipv6:'IPv6 probe failure',reachability_dns:'DNS probe failure'};
-function RecentIncidents({id,go,manual}:{id:string;go:NavigateProduct;manual:number}){
+function RecentIncidents({id,go,manual,onInspectIncident}:{id:string;go:NavigateProduct;manual:number;onInspectIncident:(incident:string)=>void}){
  const when=useDisplayTime(),q=useV2Query(async signal=>{const r=await db!.schema('monitor_v2').from('alert_incidents').select('id,metric,opened_at,resolved_at').eq('device_id',id).order('resolved_at',{ascending:false,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(5).abortSignal(signal);if(r.error)return {data:null,error:r.error};if(!Array.isArray(r.data)||r.data.length>5||r.data.some(a=>!alertMetricSchema.safeParse(a.metric).success))throw Error('Unexpected incident preview');return {data:r.data,error:null};},[id],[manual]);
- return <QueryState {...q}>{q.data&&<><p className="small muted">Up to five returned incidents, open first · Read {when(q.refreshedAt)}</p>{q.data.length?q.data.map(a=><div className="product-event" data-open={!a.resolved_at||undefined} key={a.id}><strong>{incidentNames[a.metric]??a.metric.replaceAll('_',' ')}</strong><span>{a.resolved_at?'Closed':'Open'} · {when(a.opened_at)}</span></div>):<p>No incidents returned. This does not prove nothing happened.</p>}</>}<Button onClick={()=>go({page:'Activity',section:'incidents'})}>Open incident activity</Button></QueryState>;
+ return <QueryState {...q}>{q.data&&<><p className="small muted">Up to five returned incidents, open first · Read {when(q.refreshedAt)}</p>{q.data.length?q.data.map(a=><div className="product-event" data-open={!a.resolved_at||undefined} key={a.id}><strong>{incidentNames[a.metric]??a.metric.replaceAll('_',' ')}</strong><span>{a.resolved_at?'Closed':'Open'} · Opened {when(a.opened_at)}</span>{a.metric==='billing_quota'&&<p className="small muted">Incident billing period and policy not supplied in this preview. The current ledger is independent recorded evidence.</p>}<Button variant="ghost" onClick={()=>onInspectIncident(a.id)}>Inspect incident</Button></div>):<p>No incidents returned. This does not prove nothing happened.</p>}</>}<Button onClick={()=>go({page:'Activity',section:'incidents'})}>Open incident activity</Button></QueryState>;
 }
-export default function V2ProductHome({id,overview,current,manual,go}:{id:string;overview:Overview;current:boolean;manual:number;go:NavigateProduct}){
- const [incidents,setIncidents]=useState(false);
- return <div className="product-home"><EvidenceStatus overview={overview} current={current} go={go} compact/>{!overview.live?<section className="product-preview"><h3>Waiting for router registration</h3><p>Connect the existing identity or enroll a genuinely new router in LuCI.</p><Button onClick={()=>go({page:'Settings',section:'connection'})}>Router connection</Button></section>:<>
- <VitalSummary overview={overview} current={current} go={go}/><div className="product-home-grid ops-history-billing"><BillingPreview id={id} manual={manual} go={go}/><div className="ops-home-secondary"><V2SessionTrends overview={overview} current={current} go={go}/><section className="product-preview" aria-label="Recent activity"><div className="product-section-title"><History size={20} aria-hidden="true"/><div><h3>Recent reported activity</h3><p className="small muted">Review recorded incidents and investigate their context.</p></div></div>{incidents?<RecentIncidents id={id} go={go} manual={manual}/>:<><p className="small muted">Incidents have not been loaded.</p><div className="product-actions"><Button onClick={()=>setIncidents(true)}>Load recent incidents</Button><Button onClick={()=>go({page:'Activity',section:'incidents'})}>View activity</Button></div></>}</section></div></div></>}
+export default function V2ProductHome({id,overview,current,manual,go,incidentsLoaded,onLoadIncidents,onInspectIncident}:{id:string;overview:Overview;current:boolean;manual:number;go:NavigateProduct;incidentsLoaded:boolean;onLoadIncidents:()=>void;onInspectIncident:(incident:string)=>void}){
+ const activity=useRef<HTMLElement>(null);
+ return <div className="product-home"><EvidenceStatus overview={overview} current={current} go={go} compact/>{!overview.live?<section className="product-preview"><h3>No accepted live snapshot</h3><p>No live measurements have been accepted for this router yet. Check reporting and the saved connection before taking any setup action.</p><Button onClick={()=>go({page:'Settings',section:'connection'})}>Router connection</Button></section>:<>
+ <VitalSummary overview={overview} current={current} go={go}/>
+ <div className="product-home-grid ops-history-billing"><BillingPreview id={id} manual={manual} go={go}/><div className="ops-home-secondary"><section ref={activity} tabIndex={-1} className="product-preview" aria-label="Recent activity"><div className="product-section-title"><History size={20} aria-hidden="true"/><div><h3>Recent reported activity</h3><p className="small muted">Review recorded incidents and investigate their context.</p></div></div>{incidentsLoaded?<RecentIncidents id={id} go={go} manual={manual} onInspectIncident={onInspectIncident}/>:<><p className="small muted">Incidents have not been loaded.</p><div className="product-actions"><Button onClick={()=>{onLoadIncidents();activity.current?.focus();}}>Load recent incidents</Button><Button onClick={()=>go({page:'Activity',section:'incidents'})}>View activity</Button></div></>}</section><V2SessionTrends overview={overview} current={current} go={go}/></div></div></>}
  </div>;
 }

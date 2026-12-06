@@ -9,9 +9,8 @@ const rollups=new Set<string>(['cpu','memory','traffic','pressure','temperature'
 export type QuotaInvestigation={scope:TrafficScope;start:string;end:string;revision:string};
 export type ChartMetric='primary'|'secondary'|'weighted';
 export type ViewIntent={page:ViewPage;chartMetric?:ChartMetric;section?:string;cycle?:boolean;tracks?:string[];scenario?:'slow'|'wifi'|'sqm'|'memory';billing?:QuotaInvestigation;detail?:string;stream?:string;range?:HistoryRange;tier?:ResolutionChoice;compare?:boolean;notice?:string};
-const overview=(detail?:string):ViewIntent=>({page:'Overview',...(detail?{detail}:{})});
 const history=(stream:string):ViewIntent=>({page:'History',stream});
-const invalid=():ViewIntent=>({...overview(),notice:'Invalid or unsupported bookmark. Showing Overview instead.'});
+const invalid=():ViewIntent=>({page:'Home',notice:'Invalid or unsupported bookmark. Showing Home instead.'});
 const date=(s:string|null)=>s!==null&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s;
 export function parseViewHash(hash:string,now=new Date()):ViewIntent{
  if(!hash||hash==='#')return {page:'Home'};

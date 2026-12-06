@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 import {afterEach,expect,it,vi} from 'vitest';
-import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
+import {cleanup,fireEvent,render,screen,within,waitFor} from '@testing-library/react';
 import {overviewSchema} from '@nicx/shared/v2/overview';
-import {EvidenceStatus} from './V2ProductHome';
-vi.mock('../lib/client',()=>({db:null,configured:false,ownerApi:vi.fn()}));
+import V2ProductHome,{EvidenceStatus} from './V2ProductHome';
+const mock=vi.hoisted(()=>({read:vi.fn()}));
+vi.mock('../lib/client',()=>{
+ const chain={select:()=>chain,eq:()=>chain,order:()=>chain,limit:()=>chain,abortSignal:()=>mock.read()};
+ return {db:{schema:()=>({from:()=>chain})},configured:false,ownerApi:vi.fn().mockRejectedValue(Error('Synthetic billing unavailable'))};
+});
 afterEach(cleanup);
 const at='2026-12-04T00:00:00Z';
 function fixture(){return overviewSchema.parse({device_id:'10000000-0000-4000-8000-000000000001',observed_at:at,heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:'1',registered_at:at,last_active_receipt_at:at,summary:{connectivity:{revision:'1',producer_key:'1',source_ms:1000,effective_at:at,status:1,clock_quality:2,selective:{ipv4_reachable:true,ipv4_latency_ms:0},values:null}}},cadence:{revision:1,streams:{connectivity:{sample_ms:30000,publish_ms:60000,points:0}}},maintenance:{status:'delayed',last_run_at:at,gap_started_at:null,gap_detected_at:null}});}
@@ -11,19 +15,47 @@ it('preserves independent compact health states, direct destinations, and detail
  const go=vi.fn(),o=fixture();
  const {rerender}=render(<EvidenceStatus overview={o} current go={go} compact/>);
  const region=within(screen.getByRole('region',{name:'Connection and reporting health'}));
- fireEvent.click(region.getByRole('button',{name:/Internet probe IPv4 probe reached target.*Inspect probes/}));
+ fireEvent.click(region.getByRole('button',{name:"Internet probe — Inspect probes"}));
  expect(go).toHaveBeenLastCalledWith({page:'Network',section:'internet'});
- fireEvent.click(region.getByRole('button',{name:/Router reporting Recent upload received.*Check reporting/}));
+ fireEvent.click(region.getByRole('button',{name:"Router reporting — Check reporting"}));
  expect(go).toHaveBeenLastCalledWith({page:'Reporting'});
  expect(region.getByText('Maintenance delayed')).toBeTruthy();
+ const probe=region.getByRole('button',{name:'Internet probe — Inspect probes'});
+ expect(document.getElementById(probe.getAttribute('aria-describedby')!)?.textContent).toBe('IPv4 probe reached target');
  const details=region.getByText('Health evidence').closest('details')!;
  expect(details.open).toBe(false);
  details.open=true;fireEvent(details,new Event('toggle'));
  expect(region.getByText(/0 ms · Valid/)).toBeTruthy();
- expect(region.getByText(/Last upload:/)).toBeTruthy();
- expect(region.getByText(/Last completion:/)).toBeTruthy();
+ expect(region.getAllByText(/Last upload:/).length).toBeGreaterThan(0);
+ expect(region.getAllByText(/Last completion:/).length).toBeGreaterThan(0);
  rerender(<EvidenceStatus overview={o} current={false} go={go} compact/>);
  expect(details.open).toBe(true);
  expect(region.getByText('Last report: Maintenance delayed')).toBeTruthy();
- expect(region.getByRole('button',{name:/Last report: IPv4 probe reached target/})).toBeTruthy();
+ expect(region.getByText('Last report: IPv4 probe reached target')).toBeTruthy();
+});
+
+
+it('describes a missing live snapshot without asserting that the router is unregistered',()=>{
+ const o={...fixture(),live:null};
+ render(<V2ProductHome id={o.device_id} overview={o} current={false} manual={0} go={vi.fn()} incidentsLoaded={false} onLoadIncidents={vi.fn()} onInspectIncident={vi.fn()}/>);
+ expect(screen.getByText('No accepted live snapshot')).toBeTruthy();
+ expect(screen.queryByText(/first registration/)).toBeNull();
+});
+it('keeps incident load deliberate, restores a stable focus target, and opens the exact reported row',async()=>{
+ mock.read.mockReset();
+ const incident='11111111-1111-4111-8111-111111111111';
+ mock.read.mockResolvedValue({data:[{id:incident,metric:'billing_quota',opened_at:at,resolved_at:null}],error:null});
+ const o=fixture(),onLoadIncidents=vi.fn(),onInspectIncident=vi.fn();
+ const props={id:o.device_id,overview:o,current:true,manual:0,go:vi.fn(),onLoadIncidents,onInspectIncident};
+ const {rerender}=render(<V2ProductHome {...props} incidentsLoaded={false}/>);
+ expect(mock.read).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Load recent incidents'}));
+ expect(onLoadIncidents).toHaveBeenCalledTimes(1);
+ expect(document.activeElement).toBe(screen.getByRole('region',{name:'Recent activity'}));
+ rerender(<V2ProductHome {...props} incidentsLoaded/>);
+ await waitFor(()=>expect(screen.getByText('Billing quota reached')).toBeTruthy());
+ expect(mock.read).toHaveBeenCalledTimes(1);
+ expect(screen.getByText(/Incident billing period and policy not supplied/)).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Inspect incident'}));
+ expect(onInspectIncident).toHaveBeenCalledWith(incident);
 });
