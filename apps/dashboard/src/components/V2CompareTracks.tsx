@@ -1,4 +1,4 @@
-import {useEffect,useMemo,useState} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {db} from '../lib/client';
 import {useV2Query} from '../lib/query';
 import {useDisplayTime,useDisplayZone} from '../lib/v2-timezone';
@@ -26,7 +26,7 @@ type Metric=keyof typeof metrics;
 const known=(s:string):s is Metric=>Object.hasOwn(metrics,s);
 const presets=[{label:'Slow internet',tracks:['traffic','connectivity']},{label:'Wi-Fi issue',tracks:['traffic','wifi']},{label:'Queue delay',tracks:['traffic','sqm']},{label:'Memory pressure',tracks:['memory','pressure']}];
 function relativeRange(hours=24){const end=Math.floor(Date.now()/60000)*60000;return {from:new Date(end-hours*3600000).toISOString(),to:new Date(end).toISOString()};}
-export function CompareControls({initial,onLoad}:{initial:ViewIntent;onLoad:(v:ViewIntent)=>void}){
+export function CompareControls({initial,onLoad,onDraftChange}:{initial:ViewIntent;onLoad:(v:ViewIntent)=>void;onDraftChange?:()=>void}){
  const [tracks,setTracks]=useState<string[]>(initial.tracks??(initial.scenario?({slow:['traffic','connectivity'],wifi:['traffic','wifi'],sqm:['traffic','sqm'],memory:['memory','pressure']}[initial.scenario]):[initial.stream&&known(initial.stream)?initial.stream:'traffic',initial.stream==='connectivity'?'traffic':'connectivity']));
  const [draft,setDraft]=useState(()=>{const r=initial.range??relativeRange();return {from:r.from.slice(0,16),to:r.to.slice(0,16)};});
  const [error,setError]=useState('');
@@ -34,10 +34,10 @@ export function CompareControls({initial,onLoad}:{initial:ViewIntent;onLoad:(v:V
  const from=utcInput(draft.from),to=utcInput(draft.to);
  const preview=from&&to&&Date.parse(to)<=Date.now()?comparisonRange({from,to},'auto'):null;
  function submit(){if(!from||!to||tracks.length<2||tracks.length>3||!preview){setError('Choose 2–3 metrics and a valid past UTC range.');return;}setError('');onLoad({page:'Explore',tracks,range:{from,to},tier:'auto'});}
- return <section className="product-preview analytics-instrument" aria-label="Compare historical metrics"><h3>Compare related evidence</h3><p className="small muted">Comparison uses hourly or coarser retained summaries on one requested time range. It is not a simultaneous sample or proof of cause.</p>
- <div className="product-actions" role="group" aria-label="Investigation presets">{presets.map(p=><Button key={p.label} aria-pressed={tracks.length===p.tracks.length&&p.tracks.every(t=>tracks.includes(t))} onClick={()=>setTracks(p.tracks)}>{p.label}</Button>)}</div><p className="small muted">{tracks.length} of 3 tracks selected. Choose at least two. {tracks.length===3?'Deselect a track before adding another.':''} Draft choices do not load until you select Load comparison.</p>
+ return <section className="product-preview analytics-instrument" aria-label="Compare historical metrics" onChange={onDraftChange}><h3>Compare related evidence</h3><p className="small muted">Comparison uses hourly or coarser retained summaries on one requested time range. It is not a simultaneous sample or proof of cause.</p>
+ <div className="product-actions" role="group" aria-label="Investigation presets">{presets.map(p=><Button key={p.label} aria-pressed={tracks.length===p.tracks.length&&p.tracks.every(t=>tracks.includes(t))} onClick={()=>{onDraftChange?.();setTracks(p.tracks);}}>{p.label}</Button>)}</div><p className="small muted">{tracks.length} of 3 tracks selected. Choose at least two. {tracks.length===3?'Deselect a track before adding another.':''} Draft choices do not load until you select Load comparison.</p>
  <div className="product-track-options" role="group" aria-label="Comparison tracks">{Object.entries(metrics).map(([id,m])=><label key={id}><input type="checkbox" checked={tracks.includes(id)} disabled={!tracks.includes(id)&&tracks.length>=3} onChange={e=>setTracks(old=>e.target.checked?[...old,id]:old.filter(x=>x!==id))}/>{m.label}</label>)}</div>
- <div className="product-actions" role="group" aria-label="Set draft comparison time range">{[[6,"6 hours"],[24,"24 hours"],[72,"3 days"],[168,"7 days"],[720,"30 days"]].map(([hours,label])=><Button key={hours} onClick={()=>{const r=relativeRange(Number(hours));setDraft({from:r.from.slice(0,16),to:r.to.slice(0,16)});setError("");}}>{label}</Button>)}</div><form className="monitor-form-row" onSubmit={e=>{e.preventDefault();submit();}}> <label>Comparison start (UTC)<input type="datetime-local" value={draft.from} onChange={e=>setDraft({...draft,from:e.target.value})}/></label><label>Comparison end (UTC, exclusive)<input type="datetime-local" value={draft.to} onChange={e=>setDraft({...draft,to:e.target.value})}/></label><p className="small muted">Enter UTC dates, not local display time. {preview&&from&&to?<>Draft: {when(from)} → {when(to)} (exclusive). Resolved {preview.tier} buckets: {when(preview.range.from)} → {when(preview.range.to)}.</>:<>Choose a valid past interval.</>}</p><Button type="submit">Load comparison</Button></form>
+ <div className="product-actions" role="group" aria-label="Set draft comparison time range">{[[6,"6 hours"],[24,"24 hours"],[72,"3 days"],[168,"7 days"],[720,"30 days"]].map(([hours,label])=><Button key={hours} onClick={()=>{onDraftChange?.();const r=relativeRange(Number(hours));setDraft({from:r.from.slice(0,16),to:r.to.slice(0,16)});setError("");}}>{label}</Button>)}</div><form className="monitor-form-row" onSubmit={e=>{e.preventDefault();submit();}}> <label>Comparison start (UTC)<input type="datetime-local" value={draft.from} onChange={e=>setDraft({...draft,from:e.target.value})}/></label><label>Comparison end (UTC, exclusive)<input type="datetime-local" value={draft.to} onChange={e=>setDraft({...draft,to:e.target.value})}/></label><p className="small muted">Enter UTC dates, not local display time. {preview&&from&&to?<>Draft: {when(from)} → {when(to)} (exclusive). Resolved {preview.tier} buckets: {when(preview.range.from)} → {when(preview.range.to)}.</>:<>Choose a valid past interval.</>}</p><Button type="submit">Load comparison</Button></form>
  {error&&<p role="alert">{error}</p>}{initial.scenario&&<Button onClick={()=>onLoad({page:"Explore",stream:tracks[0]??"cpu"})}>Browse one metric instead</Button>}</section>;
 }
 export function comparisonRange(request:HistoryRange,choice:ResolutionChoice,now=new Date()){
@@ -46,7 +46,7 @@ export function comparisonRange(request:HistoryRange,choice:ResolutionChoice,now
  return auto?.tier==='raw'?resolveHistoryRange(request,'hour',now,true):auto;
 }
 type Resolved=NonNullable<ReturnType<typeof comparisonRange>>;
-function Track({id,stream,actual,cursor,manual,viewport,requested}:{id:string;stream:Metric;actual:Resolved;cursor:number;manual:number;viewport:{start:number;end:number};requested:HistoryRange}){
+function Track({id,stream,actual,cursor,manual,viewport,requested,onAcceptance}:{id:string;stream:Metric;actual:Resolved;cursor:number;manual:number;viewport:{start:number;end:number};requested:HistoryRange;onAcceptance:(stream:Metric,accepted:boolean)=>void}){
  const when=useDisplayTime(),zone=useDisplayZone(),metric=metrics[stream],range=actual.range;
  const [resume,setResume]=useState(0),[error,setError]=useState(''),[exportStatus,setExportStatus]=useState('');
  useEffect(()=>{const f=()=>{if(document.visibilityState==='visible')setResume(x=>x+1);};document.addEventListener('visibilitychange',f);return()=>document.removeEventListener('visibilitychange',f);},[]);
@@ -56,6 +56,8 @@ function Track({id,stream,actual,cursor,manual,viewport,requested}:{id:string;st
 
   return {data:value,error:null};
  },[id,stream,actual.tier,range.from,range.to],[manual,resume]);
+ const accepted=!!q.data&&q.isCurrent&&!q.loading&&!q.error&&!q.refreshing&&!q.refreshError;
+ useEffect(()=>onAcceptance(stream,accepted),[stream,accepted,onAcceptance]);
  const points=useMemo(()=> (q.data?.rows??[]).flatMap(r=>{
   const t=Date.parse(r.bucket??''),end=Date.parse(r.bucket_end??''),v=metric.value(r);
   const values=stream==='traffic'?[v,r.tx_bytes==null?null:Number(r.tx_bytes)]:[v];
@@ -86,6 +88,27 @@ function Track({id,stream,actual,cursor,manual,viewport,requested}:{id:string;st
 }
 export default function V2CompareTracks({id,intent,manual,onLoad,onBack,onEvents}:{id:string;intent:ViewIntent;manual:number;onLoad:(v:ViewIntent)=>void;onBack:()=>void;onEvents:()=>void}){
  const when=useDisplayTime(),zone=useDisplayZone(),request=intent.range!,actual=comparisonRange(request,intent.tier??'auto'),[cursor,setCursor]=useState(Date.parse(request.from)),[viewWindow,setViewWindow]=useState<{start:number;end:number}|null>(null);
+ const editor=useRef<HTMLDetailsElement>(null);
+ const [pendingEdit,setPendingEdit]=useState<string|null>(null);
+ const scopeKey=JSON.stringify([id,intent.tracks,request?.from,request?.to,intent.tier??'auto']);
+ const [acceptance,setAcceptance]=useState<{key:string;tracks:Partial<Record<Metric,boolean>>}>({key:scopeKey,tracks:{}});
+ const reportAcceptance=useCallback((stream:Metric,accepted:boolean)=>{
+  setAcceptance(old=>old.key===scopeKey&&old.tracks[stream]===accepted?old:{key:scopeKey,tracks:{...(old.key===scopeKey?old.tracks:{}),[stream]:accepted}});
+ },[scopeKey]);
+ useEffect(()=>{
+  if(pendingEdit!==scopeKey||acceptance.key!==scopeKey||!intent.tracks?.every(stream=>known(stream)&&acceptance.tracks[stream]))return;
+  const disclosure=editor.current;
+  if(disclosure?.open){
+   const focusInside=disclosure.contains(document.activeElement);
+   disclosure.open=false;
+   if(focusInside)disclosure.querySelector('summary')?.focus();
+  }
+  setPendingEdit(null);
+ },[pendingEdit,scopeKey,acceptance,intent.tracks]);
+ function loadEdited(next:ViewIntent){
+  if(next.tracks&&next.range)setPendingEdit(JSON.stringify([id,next.tracks,next.range.from,next.range.to,next.tier??'auto']));
+  onLoad(next);
+ }
  if(!actual||!intent.tracks?.every(known))return <p role="alert">Unsupported comparison range or metrics.</p>;
  const fullStart=Date.parse(actual.range.from),fullEnd=Date.parse(actual.range.to);
  const start=viewWindow?.start??fullStart,end=viewWindow?.end??fullEnd,at=Math.max(start,Math.min(end-1,cursor));
@@ -93,6 +116,6 @@ export default function V2CompareTracks({id,intent,manual,onLoad,onBack,onEvents
  function pan(direction:number){const next=Math.max(fullStart,Math.min(fullEnd-width,start+direction*Math.floor(width/2)));setViewWindow({start:next,end:next+width});}
  function zoom(){const nextWidth=Math.max(3600000,Math.floor(width/2));const next=Math.max(fullStart,Math.min(fullEnd-nextWidth,at-Math.floor(nextWidth/2)));setViewWindow({start:next,end:next+nextWidth});}
  return <div className="stack analytics-investigation"><section className="product-preview analytics-instrument" aria-label="Frozen investigation"><h3>Comparison · fixed requested range</h3><p>Requested {when(request.from)} → {when(request.to)} (end exclusive)</p><p className="small muted">Full UTC-aligned {actual.tier} buckets: {when(actual.range.from)} → {when(actual.range.to)}. Shaded margins are outside the requested range. Buckets may extend beyond it; no prorating.</p><div className="product-actions analytics-toolbar" role="group" aria-label="Shared chart viewport"><Button disabled={width<=3600000} onClick={zoom}>Zoom in</Button><Button disabled={start===fullStart} onClick={()=>pan(-1)}>Earlier</Button><Button disabled={end===fullEnd} onClick={()=>pan(1)}>Later</Button><Button disabled={!viewWindow} onClick={()=>setViewWindow(null)}>Reset zoom</Button></div><p className="small muted">Visible window: {when(start)} → {when(end)}. Zoom and pan operate on loaded buckets only.</p><div className="analytics-toolbar" role="group" aria-label="Common time inspection"><Button disabled={at<=start} onClick={()=>setCursor(Math.max(start,at-Math.max(1,Math.floor(width/360))))}>Earlier inspection</Button><Button disabled={at>=end-1} onClick={()=>setCursor(Math.min(end-1,at+Math.max(1,Math.floor(width/360))))}>Later inspection</Button></div><label>Inspect common time<input type="range" className="monitor-observation-slider" min={start} max={end-1} step={1} value={at} aria-valuetext={when(at)} onChange={e=>setCursor(e.currentTarget.valueAsNumber)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'||e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();const direction=e.key==='ArrowLeft'||e.key==='ArrowDown'?-1:1;setCursor(Math.max(start,Math.min(end-1,at+direction*Math.max(1,Math.floor(width/360)))));}}}/></label><p>{when(at)}</p><div className="product-actions"><Button disabled={Date.parse(request.to)-Date.parse(request.from)>7*86400000} onClick={onEvents}>Events around requested range</Button>{Date.parse(request.to)-Date.parse(request.from)>7*86400000&&<span className="small muted">Select a range of seven days or less to inspect raw events.</span>}<Button onClick={onBack}>Single metric history</Button></div></section>
- <details className="product-preview product-comparison-edit"><summary>Edit comparison range or metrics</summary><CompareControls key={JSON.stringify([intent.tracks,intent.range])} initial={intent} onLoad={onLoad}/></details>
- {intent.tracks.map(stream=><Track key={stream+':'+actual.range.from+':'+actual.range.to} id={id} stream={stream as Metric} actual={actual} cursor={at} manual={manual} viewport={{start,end}} requested={request}/>)}<div className="analytics-shared-ruler"><V2PlotFrame label="Shared comparison time ruler" xMin={start} xMax={end} yMin={0} yMax={1} yUnit="" xLabel={v=>new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',...(end-start<3*86400000?{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}:{year:'numeric'})}).format(v)} aligned rulerOnly>{()=>null}</V2PlotFrame></div></div>;
+ <details ref={editor} className="product-preview product-comparison-edit"><summary>Edit comparison range or metrics</summary><CompareControls key={JSON.stringify([intent.tracks,intent.range])} initial={intent} onLoad={loadEdited} onDraftChange={()=>setPendingEdit(null)}/></details>
+ {intent.tracks.map(stream=><Track key={stream+':'+actual.range.from+':'+actual.range.to} id={id} stream={stream as Metric} actual={actual} cursor={at} manual={manual} viewport={{start,end}} requested={request} onAcceptance={reportAcceptance}/>)}<div className="analytics-shared-ruler"><V2PlotFrame label="Shared comparison time ruler" xMin={start} xMax={end} yMin={0} yMax={1} yUnit="" xLabel={v=>new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',...(end-start<3*86400000?{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}:{year:'numeric'})}).format(v)} aligned rulerOnly>{()=>null}</V2PlotFrame></div></div>;
 }

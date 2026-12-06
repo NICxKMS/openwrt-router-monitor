@@ -410,3 +410,22 @@ it('plots a known direction independently without fabricating a combined period 
  expect(row.querySelectorAll('[data-missing=true]')).toHaveLength(1);
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
+
+it('explains the parent calendar reset before changing a daily-first period',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const params=new URLSearchParams(path.split('?')[1]);
+  if(path.includes('/daily-usage?'))return {device_id:device,scope:'combined',timezone:'Asia/Kolkata',from:params.get('from'),to:params.get('to'),computed_at:'2026-12-06T00:00:00Z',rows:[]};
+  return params.has('reference')?{...summary('calendar_month'),start_date:'2026-10-01',end_date:'2026-11-01',start_at:'2026-09-30T18:30:00Z',end_at:'2026-10-31T18:30:00Z',previous_start_date:'2026-09-01'}:summary('calendar_month');
+ });
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} initialDaily periodDaily/>);
+ const nav=await screen.findByRole('group',{name:'Period navigation'});
+ expect(nav.getAttribute('aria-describedby')).toBe('daily-parent-period-note');
+ expect(screen.getByText(/Changing it resets the independent daily range and draft/)).toBeTruthy();
+ await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[0].includes('/daily-usage?'))).toHaveLength(1));
+ fireEvent.click(within(nav).getByRole('button',{name:'Previous period'}));
+ await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[0].includes('/daily-usage?'))).toHaveLength(2));
+ const last=new URLSearchParams(vi.mocked(ownerApi).mock.calls.filter(c=>c[0].includes('/daily-usage?')).at(-1)![0].split('?')[1]);
+ expect(last.get('from')).toBe('2026-10-01');
+ expect(last.get('to')).toBe('2026-11-01');
+ expect(last.get('scope')).toBe('combined');
+});
