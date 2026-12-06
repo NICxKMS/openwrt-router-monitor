@@ -97,7 +97,9 @@ function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHisto
   const state=observationState(overview,stream);
   if(state.policy==='disabled')return 'disabled';
   if(state.quality==='Never observed'||state.policy==='unknown')return 'unknown';
-  return state.quality==='Valid'&&state.freshness==='within reported publication window'?'within':'attention';
+  // The source may report a valid value with receipt-estimated wall time.
+  // Never classify its inferred capture age as confirmed within-window.
+  return state.quality==='Valid'&&state.observation?.clock_quality===2&&state.freshness==='within reported publication window'?'within':'attention';
  };
  const counts=Object.keys(labels).reduce((out,key)=>{out[classification(key)]++;return out;},{within:0,attention:0,disabled:0,unknown:0});
  const visibleGroups=collectorGroups.map(group=>({...group,streams:group.streams.filter(stream=>(filter==='all'||(filter==='essential'?essentialStreams.includes(stream):explorerGroup(stream)===filter))&&(!reporting||reportFilter==='all'||classification(stream)===reportFilter))})).filter(group=>group.streams.length);
