@@ -128,7 +128,7 @@
  .analytics-billing-controls .monitor-usage-controls>[role=group]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
  .analytics-billing-controls .monitor-usage-controls>[role=group] .button{min-height:44px}
  .analytics-period-context{margin:8px 0;gap:6px}
- .analytics-period-context .analytics-toolbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+ .analytics-period-context .analytics-toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
  .analytics-period-context .analytics-toolbar .button{padding-inline:5px;min-height:44px}
  .analytics-daily .product-daily-values{grid-column:2;max-width:none;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;text-align:start}
  .analytics-daily .product-daily-values>span{white-space:normal;max-width:100%}
@@ -228,3 +228,5 @@
 .analytics-track-records>summary{display:list-item;box-sizing:border-box;min-width:0;max-width:100%;min-height:36px;cursor:pointer;overflow-wrap:anywhere;padding-block:8px}
 .analytics-track-records>.analytics-table{min-width:0;max-width:100%;width:100%;box-sizing:border-box;overflow-x:auto}
 @media(max-width:600px){.analytics-track-records>summary{min-height:44px}}
+
+.analytics-period-stepper .analytics-return-current{font-size:.85rem;justify-self:start;grid-column:1/-1;width:auto}
