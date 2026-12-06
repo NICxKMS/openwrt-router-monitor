@@ -862,7 +862,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await openLegacyView(page,'Usage');
  await page.getByText('Change period type or ledger',{exact:true}).click();
  await page.getByRole('button',{name:'Billing cycle',exact:true}).click();
- await expect(page.getByText(/2026-11-08 → 2026-12-08/)).toBeVisible();
+ await expect(page.locator('.analytics-range').filter({hasText:/2026-11-08 → 2026-12-08/})).toBeVisible();
  await expect(page.getByText('2.0 h',{exact:true})).toBeVisible();
  await expect(page.getByText('Download: 50.00% of elapsed wall time reported')).toBeVisible();
  await expect(page.getByText('Upload: 25.00% of elapsed wall time reported')).toBeVisible();
@@ -1153,7 +1153,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Create V2 enrollment code'}).click();
  await expect(page.getByLabel('Enrollment code')).toHaveValue('nxe_'+'a'.repeat(64));
  await audit(page,'Settings');
- await page.getByRole('button',{name:'Hide credential'}).click();
+ await page.getByRole('button',{name:'Clear displayed credential'}).click();
  await expect(page.getByLabel('Enrollment code')).toHaveCount(0);
  expect(exportReads).toBe(0);expect(loaded('V2DeviceExport')).toBe(false);
  await page.getByRole('button',{name:'Open retained data export'}).click();
@@ -1215,7 +1215,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(rotationBodies).toEqual([{expected_revision:'1',credential_hash:hash},{expected_revision:'1',credential_hash:hash}]);
  await confirmDismiss(()=>page.getByRole('button',{name:'Home',exact:true}).click());
  await expect(page.getByLabel('Replacement device token')).toHaveValue(replacement);
- await page.getByRole('button',{name:'Hide credential'}).click();
+ await page.getByRole('button',{name:'Clear displayed credential'}).click();
  expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
  capacityAvailable=true;
  await page.getByRole('button',{name:'Check registration capacity'}).click();
@@ -1236,7 +1236,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(successorBodies).toHaveLength(2);expect(successorBodies[0].credential_hash).toBe(successorHash);
  await expect(page.getByText(successorBodies[0].successor_id,{exact:true})).toBeVisible();
  await audit(page,'Successor recovery');
- await page.getByRole('button',{name:'Hide successor credential'}).click();
+ await page.getByRole('button',{name:'Clear displayed successor credential'}).click();
  expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
  await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
