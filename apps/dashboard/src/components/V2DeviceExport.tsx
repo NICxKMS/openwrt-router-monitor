@@ -81,7 +81,7 @@ export default function V2DeviceExport({id,disabled,onLock}:{id:string;disabled:
   </div>}
   {busy&&<p role="status">{phase}</p>}
   {complete&&<div className="ui04-export-preparation"><h4>Verify your files</h4><p>Traversal is complete. Check that all {state!.part-1} {state!.part===2?'part belongs':'parts belong'} to the same export ID, are present in your chosen destination, and that the final footer says complete.</p><p className="small muted">A requested browser download does not establish that a file was saved.</p></div>}
-  {state&&!busy&&<div className="stack"><p className="small muted">A new export starts a separate traversal. Previously requested or written files remain separate.</p><div className="ui04-action-row"><Button variant="ghost" disabled={disabled} onClick={()=>{setState(null);setNotice('Previous export parts are separate; do not combine them with a new export.');setError('');}}>{complete?'Start a new export':'Start over with a new export'}</Button></div></div>}
+  {state&&!busy&&<div className="stack"><p className="small muted">A new export starts a separate traversal. Previously requested or written files remain separate.</p><div className="ui04-action-row"><Button variant="ghost" disabled={disabled} onClick={()=>{if(!complete&&!window.confirm('Start over and abandon this export’s local continuation? Previously requested or written files are unchanged; keep them separate from the new export.'))return;setState(null);setNotice('Previous export parts are separate; do not combine them with a new export.');setError('');}}>{complete?'Start a new export':'Start over with a new export'}</Button></div></div>}
   {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
  </section>;
 }
