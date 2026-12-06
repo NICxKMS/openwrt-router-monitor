@@ -54,6 +54,17 @@ export function RuleEditor({id,existing,initial,close,onSaved,onUnconfirmed,onCo
  const [draft,setDraft]=useState<AlertRuleInput>(()=>initial??(existing?{rule_id:existing.rule_id,metric:existing.metric,enabled:existing.enabled,operator:existing.operator,threshold:existing.threshold,hysteresis:existing.hysteresis,duration_s:existing.duration_s,max_gap_s:existing.max_gap_s,cooldown_s:existing.cooldown_s}:defaults('cpu',crypto.randomUUID())));
  const action=useAction('v2-rule:'+id+':'+draft.rule_id),busy=action.pending;
  const [uncertain,setUncertain]=useState(!!initial);
+ const originalDraft=useRef(draft);
+ const dirty=Object.keys(originalDraft.current).some(key=>!Object.is(draft[key as keyof AlertRuleInput],originalDraft.current[key as keyof AlertRuleInput]));
+ function changeMetric(metric:AlertRule['metric']){
+  if(dirty&&!window.confirm('Change the metric and replace the current unsaved values with its defaults?'))return;
+  const next=defaults(metric,draft.rule_id!);
+  originalDraft.current=next;setDraft(next);
+ }
+ function closeDraft(){
+  if(dirty&&!uncertain&&!window.confirm('Discard the unsaved rule changes?'))return;
+  close();
+ }
  const info=metrics[draft.metric],valid=alertRuleSchema.safeParse(draft);
  async function save(){
   if(!valid.success)return;
@@ -87,7 +98,7 @@ export function RuleEditor({id,existing,initial,close,onSaved,onUnconfirmed,onCo
  return <form className="stack ui04-rule-editor" aria-busy={busy} aria-label={existing?'Edit threshold rule':'Create threshold rule'} onSubmit={e=>{e.preventDefault();void save();}}>
   <h3>{existing?'Edit '+info.name:'New threshold rule'}</h3>
   <p className="small muted">{existing?'Saved rule is '+(existing.enabled?'enabled':'disabled')+'. Changes below are a draft.':'New rules are disabled by default. Review the draft before saving.'}</p>
-  {existing?<p><strong>Metric:</strong> {info.name} ({info.unit})</p>:<><label>Metric <select className="input" disabled={busy||uncertain} value={draft.metric} onChange={e=>setDraft(defaults(e.target.value as AlertRule['metric'],draft.rule_id!))}>{alertRuleMetrics.map(m=><option key={m} value={m}>{metrics[m].name}</option>)}</select></label><p className="small muted">Changing the metric resets the unsaved rule to its proposed defaults.</p></>}
+  {existing?<p><strong>Metric:</strong> {info.name} ({info.unit})</p>:<><label>Metric <select className="input" disabled={busy||uncertain} value={draft.metric} onChange={e=>changeMetric(e.target.value as AlertRule['metric'])}>{alertRuleMetrics.map(m=><option key={m} value={m}>{metrics[m].name}</option>)}</select></label><p className="small muted">Changing the metric resets the unsaved rule to its proposed defaults.</p></>}
   <label><input type="checkbox" disabled={busy||uncertain} checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked})}/> Enable this rule when saved</label>
   <p className="small muted">Rule evaluation is independent of notification delivery.</p>
   <fieldset className="ui04-rule-group"><legend>Trigger condition</legend>
@@ -102,7 +113,7 @@ export function RuleEditor({id,existing,initial,close,onSaved,onUnconfirmed,onCo
   {!valid.success&&<p className="small ui04-inline-error" role="status">Review the invalid draft fields before saving.</p>}
   {busy&&<p role="status">Saving rule…</p>}
   {uncertain&&<p className="notice warn">Save not confirmed. Review the refreshed list before retrying this exact rule ID and unchanged settings; retry uses the same identity, not a new one.</p>}
-  <div className="ui04-action-row"><Button variant="default" type="submit" disabled={busy||!valid.success}>{uncertain?'Retry same rule':'Save rule'}</Button><Button variant="ghost" type="button" disabled={busy} onClick={close}>Close editor</Button></div>
+  <div className="ui04-action-row"><Button variant="default" type="submit" disabled={busy||!valid.success}>{uncertain?'Retry same rule':'Save rule'}</Button><Button variant="ghost" type="button" disabled={busy} onClick={closeDraft}>{dirty&&!uncertain?'Discard draft':'Close editor'}</Button></div>
   {action.state?.status==='error'&&<p role="alert" className="notice danger">{action.state.message}</p>}
  </form>;
 }
