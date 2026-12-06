@@ -159,7 +159,9 @@ it('edits only the selected uplink, clears old navigation on switching and shows
  await screen.findByText('ISP quota: 250 GB');
  fireEvent.click(screen.getByRole('button',{name:'Previous period'}));
  await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('revision=1'));
- openContext();fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ openContext();
+ expect(screen.getByText(/Choosing a different ledger opens its current period/)).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
  await screen.findByText('ISP quota: 75 GB');
  expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).not.toContain('reference=');
  expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).not.toContain('revision=');
