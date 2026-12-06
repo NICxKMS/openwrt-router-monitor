@@ -138,7 +138,7 @@ it('exports only the selected ledger and exact comparison values without another
  fireEvent.click(screen.getByRole('button',{name:'Export usage JSON'}));
  const [scope,rows,format]=vi.mocked(downloadV2Export).mock.calls[0];
  expect(scope).toMatchObject({device,timezone:'UTC',kind:'usage-usbwan-calendar_month',metadata:{scope:'usbwan',calendar_timezone:'Asia/Kolkata',policy_revision:'9007199254740993'}});
- expect(rows).toEqual([{period:'selected',start_date:'2026-11-01',end_date:'2026-12-01',start_at:'2026-10-31T18:30:00Z',end_at:'2026-11-30T18:30:00Z',...exact},{period:'previous',start_date:'2026-10-01',end_date:'2026-11-01',...usage}]);
+ expect(rows).toEqual([{period:'selected',start_date:'2026-11-01',end_date:'2026-12-01',start_at:'2026-10-31T18:30:00Z',end_at:'2026-11-30T18:30:00Z',...exact},{period:'previous',start_date:'2026-10-01',end_date:'2026-11-01',end_at:'2026-10-31T18:30:00Z',...usage}]);
  expect(format).toBe('json');expect(vi.mocked(ownerApi).mock.calls).toHaveLength(reads);
  fireEvent.click(screen.getByRole('button',{name:'Edit billing settings'}));
  expect((screen.getByRole('button',{name:'Export usage JSON'}) as HTMLButtonElement).disabled).toBe(true);
@@ -440,4 +440,23 @@ it('does not label an all-missing period comparison with a measured zero maximum
  expect(comparison.querySelectorAll('[data-missing=true]')).toHaveLength(4);
  expect(comparison.querySelectorAll('[data-zero=true]')).toHaveLength(0);
  expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+it('preserves server computation, reference and policy provenance plus both exact UTC comparison bounds in export',async()=>{
+ const provenance={
+  previous_start_at:'2026-09-30T18:30:00+00:00',
+  reference:'2026-11-20T12:30:00.123456+00:00',
+  computed_at:'2026-12-06T15:00:00.987654+00:00',
+  policy_effective_at:'2026-10-15T09:30:00.123456+00:00',
+  start_day:1,
+ };
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),...provenance});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText(/Calculated /);
+ fireEvent.click(screen.getByRole('button',{name:'Export usage JSON'}));
+ const [meta,rows,format]=vi.mocked(downloadV2Export).mock.calls[0];
+ expect(meta).toMatchObject({metadata:provenance});
+ expect(rows[0]).toMatchObject({start_at:'2026-10-31T18:30:00Z',end_at:'2026-11-30T18:30:00Z'});
+ expect(rows[1]).toMatchObject({start_at:provenance.previous_start_at,end_at:'2026-10-31T18:30:00Z'});
+ expect(format).toBe('json');expect(ownerApi).toHaveBeenCalledTimes(1);
 });
