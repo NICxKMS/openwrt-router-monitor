@@ -308,3 +308,8 @@
 
 /* Unavailable is evidence state, not a large numeric headline. */
 .v2-workspace .product-vital strong[data-unavailable=true] {font-size:1rem;letter-spacing:normal;color:var(--muted)}
+
+.v2-workspace .ops-applied-report-filter {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+.v2-workspace .ops-applied-report-filter p {flex:1 1 250px;margin:0;min-width:0}
+.v2-workspace .monitor-collector-row>.ops-domain-actions {flex:0 1 auto;min-width:0;max-width:100%}
+@media(max-width:800px){.v2-workspace .monitor-collector-row{align-items:stretch;flex-direction:column}.v2-workspace .monitor-collector-row>.ops-domain-actions{justify-content:flex-start}}
