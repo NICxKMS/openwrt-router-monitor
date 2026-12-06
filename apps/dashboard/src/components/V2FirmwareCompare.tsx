@@ -6,6 +6,7 @@ import {bootMetrics,compareBootSamples,validBootWindow,BOOT_ROW_LIMIT,BOOT_PRODU
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
 import {Button,Input,QueryState} from './ui/primitives';
+import {formatMbps} from '../lib/v2-display-rate';
 type Inventory={boot_id:string;version:string|null;revision:string|null;kernel:string|null;agent_version:string|null;source_commit:string|null};
 type Request={a:string;b:string;start:number;end:number;metric:BootMetric;run:number};
 const db2=()=>db!.schema('monitor_v2');
@@ -59,6 +60,7 @@ export default function V2FirmwareCompare({id}:{id:string}){
  },[id,request]);
  const result=comparison.data;
  const min=Math.min(0,...(result?.points??[]).flatMap(p=>[p.a,p.b])),max=Math.max(request?.metric==='cpu'?100:1,...(result?.points??[]).flatMap(p=>[p.a,p.b]));
+ const display=(v:number|undefined)=>v===undefined?'Not reported':request?.metric==='download'||request?.metric==='upload'?formatMbps(v):fmt(v)+' '+(request?bootMetrics[request.metric].unit:'');
  const change=(fn:()=>void)=>{fn();setRequest(null);setError('');};
  const valid=!!a&&!!b&&a!==b&&validBootWindow(Number(start),Number(end));
  return <section aria-label="Firmware comparison" className="stack analytics-firmware">
@@ -76,16 +78,16 @@ export default function V2FirmwareCompare({id}:{id:string}){
    </form>}
   </>}</QueryState>
   {request&&<QueryState {...comparison}>{result&&<>
-   <p>{result.points.length} of {result.possibleBins} one-minute uptime bins contain numeric observations in both boots. Baseline: {result.aRows} retained samples, {result.aOmitted} missing/invalid, {result.aAmbiguous} ambiguous same-time samples excluded. Comparison: {result.bRows} retained samples, {result.bOmitted} missing/invalid, {result.bAmbiguous} ambiguous samples excluded.</p>
+   <div className="analytics-match-context"><strong>{result.points.length} / {result.possibleBins} matched bins</strong><p>{result.points.length} of {result.possibleBins} one-minute uptime bins contain numeric observations in both boots. Baseline: {result.aRows} retained samples, {result.aOmitted} missing/invalid, {result.aAmbiguous} ambiguous same-time samples excluded. Comparison: {result.bRows} retained samples, {result.bOmitted} missing/invalid, {result.bAmbiguous} ambiguous samples excluded.</p><p className="small muted">Baseline: {result.aBins} eligible bins · Comparison: {result.bBins} eligible bins. {(request.end-request.start)%60>0?'The final bin is partial ('+((request.end-request.start)%60)+' s); each matched bin has equal weight.':'All requested bins are one minute.'}</p><p className="small muted">Baseline boot: <span className="analytics-exact">{request.a}</span><br/>Comparison boot: <span className="analytics-exact">{request.b}</span></p></div>
    {!result.points.length?<p>No overlapping numeric uptime bins; try another retained window.</p>:<>
     <p className="small muted">Each bin is an arithmetic sample mean; summary gives equal weight to matched bins. {request.metric==='download'||request.metric==='upload'?'Interval rates are approximate numeric conversions of exact byte strings, assigned by interval end; not exact totals.':''} Missing bins are excluded, not zero.</p>
-    <div className="monitor-comparison-summary">{(['a','b'] as const).map(k=><div className="monitor-comparison-metric" key={k}><strong>{k==='a'?'Baseline':'Comparison'} mean</strong><h4>{fmt(result[k]?.mean)} {bootMetrics[request.metric].unit}</h4><p>Min {fmt(result[k]?.min)} · max {fmt(result[k]?.max)}</p></div>)}</div>
+    <div className="monitor-comparison-summary">{(['a','b'] as const).map(k=><div className="monitor-comparison-metric" key={k}><strong>{k==='a'?'Baseline':'Comparison'} matched-bin mean</strong><h4>{display(result[k]?.mean)}</h4><p>Min {display(result[k]?.min)} · max {display(result[k]?.max)}</p></div>)}</div>
     <div className="analytics-heading"><h4>Matched uptime bins</h4><span className="analytics-count">{result.points.length} of {result.possibleBins} matched</span></div><div className="analytics-legend analytics-shape-legend"><span data-series="0">Baseline</span><span data-series="1">Comparison</span></div>
     <V2PlotFrame label="Matched uptime bin comparison chart" xMin={request.start} xMax={request.end} yMin={min} yMax={max} yUnit={bootMetrics[request.metric].unit} compact={result.points.length<=2} xLabel={v=>fmt(v)+' s'}>{({x,y})=>result.points.map(p=>{
       const px=x(p.start_s);
-      return <g key={p.start_s}><line x1={px} x2={px} y1={y(p.a)} y2={y(p.b)} stroke="currentColor" opacity=".3"/><circle cx={px-2} cy={y(p.a)} r="4" fill="var(--chart-primary)"><title>Baseline: {fmt(p.a)} {bootMetrics[request.metric].unit} · uptime {p.start_s}–{p.end_s} s · {p.a_count} samples</title></circle><rect x={px+1} y={y(p.b)-3} width="6" height="6" fill="var(--chart-secondary)"><title>Comparison: {fmt(p.b)} {bootMetrics[request.metric].unit} · uptime {p.start_s}–{p.end_s} s · {p.b_count} samples</title></rect></g>;
+      return <g key={p.start_s}><line x1={px} x2={px} y1={y(p.a)} y2={y(p.b)} stroke="currentColor" opacity=".3"/><circle cx={px} cy={y(p.a)} r="4" fill="var(--chart-primary)"><title>Baseline: {fmt(p.a)} {bootMetrics[request.metric].unit} · uptime {p.start_s}–{p.end_s} s · {p.a_count} samples</title></circle><rect x={px-3} y={y(p.b)-3} width="6" height="6" fill="var(--chart-secondary)"><title>Comparison: {fmt(p.b)} {bootMetrics[request.metric].unit} · uptime {p.start_s}–{p.end_s} s · {p.b_count} samples</title></rect></g>;
     })}</V2PlotFrame>
-    <p className="small muted">Circles: baseline. Squares: comparison. Plotted bin means and sample counts are in the horizontally scrollable table below.</p>
+    <p className="small muted">Circles: baseline. Squares: comparison. Identical positions can overlap; the table distinguishes both measurements. Plotted bin means and sample counts are in the horizontally scrollable table below.</p>
     <div className="analytics-table" role="region" tabIndex={0} aria-label="Matched uptime bins scroll area" style={{overflowX:'auto'}}><table><caption>Matched uptime bins ({bootMetrics[request.metric].unit})</caption><thead><tr>{['Uptime (s)','Baseline mean','Baseline samples','Comparison mean','Comparison samples'].map(x=><th key={x} scope="col">{x}</th>)}</tr></thead><tbody>{result.points.map(p=><tr key={p.start_s}><td>{p.start_s}–{p.end_s}</td><td>{fmt(p.a)}</td><td>{p.a_count}</td><td>{fmt(p.b)}</td><td>{p.b_count}</td></tr>)}</tbody></table></div>
     <div role="group" aria-label="Export matched uptime comparison">{(['json','csv'] as const).map(format=><Button key={format} disabled={comparison.refreshing||!!comparison.refreshError} onClick={()=>{try{
      downloadV2Export({device:id,kind:'firmware-comparison',timezone:'UTC',metadata:{baseline:boots.find(x=>x.boot_id===request.a),comparison:boots.find(x=>x.boot_id===request.b),metric:request.metric,unit:bootMetrics[request.metric].unit,start_uptime_s:request.start,end_uptime_s:request.end,revision:result.revision,retention_epoch:result.epoch,matched_bins:result.points.length,possible_bins:result.possibleBins,scope:'matched retained one-minute bins only; equal-weight sample means; not causal evidence'}},result.points,format);setError('');

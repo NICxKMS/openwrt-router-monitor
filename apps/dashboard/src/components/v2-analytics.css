@@ -166,3 +166,24 @@
  .analytics-billing .analytics-direction-split>div{padding:6px 8px}
  .analytics-daily .monitor-daily-row{min-height:44px}
 }
+
+.analytics-investigation .analytics-track{border:0;border-block-start:1px solid var(--border);border-radius:0;background:transparent;padding:12px 0;gap:8px}
+.analytics-investigation .analytics-track .monitor-point-inspector{background:transparent;border:0;padding:4px 0}
+.analytics-match-context{display:grid;gap:4px;border-block:1px solid var(--border);padding:10px 0}
+.analytics-match-context>p{margin:0}
+.analytics-match-context>strong{font-size:1.125rem}
+.analytics-session-waiting{padding:8px 0;border-block-start:1px solid var(--border);display:grid;gap:4px}
+.analytics-session-waiting .product-section-title{gap:6px}
+.analytics-session-waiting .product-section-title>svg{display:none}
+.analytics-session-waiting h3{font-size:.875rem;margin:0}
+.analytics-session-waiting p{margin:0}
+.analytics-investigation .analytics-shared-ruler{min-width:0;margin-top:-4px}
+.analytics-instrument .monitor-point-inspector strong{overflow-wrap:normal;overflow-x:auto;max-width:100%;display:block}
+@media(forced-colors:active){
+ .analytics-plot .analytics-gridline{stroke:GrayText}
+ .analytics-plot .monitor-axis-label,.analytics-plot .monitor-axis-unit{fill:CanvasText}
+ .analytics-plot circle,.analytics-plot rect:not([opacity]){stroke:CanvasText}
+ .analytics-daily .monitor-daily-track[data-missing=true]{border-bottom-color:CanvasText}
+ .analytics-daily .monitor-daily-track[data-zero=true]:before,.analytics-period .monitor-period-track[data-zero=true]:before{border-color:CanvasText}
+ .analytics-daily .monitor-daily-track[data-subpixel=true]:before{background:CanvasText}
+}
