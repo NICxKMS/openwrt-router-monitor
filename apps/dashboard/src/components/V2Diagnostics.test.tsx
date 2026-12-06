@@ -48,7 +48,7 @@ it('opens installed inventory only on explicit result read and exports the whole
  fireEvent.click(view);
  await screen.findByText('2 reported of 3 installed packages.');
  const reads=vi.mocked(ownerApi).mock.calls.length;
- fireEvent.change(screen.getByLabelText('Search installed packages'),{target:{value:'busybox'}});
+ fireEvent.change(screen.getByLabelText('Search reported names or versions'),{target:{value:'busybox'}});
  expect(screen.queryByText('apk-tools')).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'Export selected snapshot JSON'}));
  expect(vi.mocked(ownerApi).mock.calls).toHaveLength(reads);
