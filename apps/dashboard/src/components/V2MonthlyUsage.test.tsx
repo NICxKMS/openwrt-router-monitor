@@ -262,8 +262,8 @@ it('compares recorded periods without treating a missing period as zero or reque
  vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,rx_bytes_exact:'0',tx_bytes_exact:'0'},previous:{...usage,rx_bytes_exact:null,tx_bytes_exact:null}});
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
  const comparison=await screen.findByRole('region',{name:'Reported usage comparison'});
- expect(comparison.textContent).toContain('Selected period0.00 GB');
- expect(comparison.textContent).toContain('Previous period—');
+ expect(comparison.textContent).toContain('Selected period0 B');
+ expect(comparison.textContent).toContain('Previous periodNot reported');
  expect(comparison.querySelectorAll('[data-missing=true]')).toHaveLength(1);
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
@@ -320,8 +320,8 @@ it('compares unequal recorded totals with independent partial coverage and no ex
  const compare=await screen.findByRole('region',{name:'Reported usage comparison'});
  const rows=compare.querySelectorAll('.monitor-period-row');
  expect(rows).toHaveLength(2);
- expect(within(rows[0] as HTMLElement).getByText('1.50 GB')).toBeTruthy();
- expect(within(rows[1] as HTMLElement).getByText('0.50 GB')).toBeTruthy();
+ expect(within(rows[0] as HTMLElement).getByText('1.5 GB')).toBeTruthy();
+ expect(within(rows[1] as HTMLElement).getByText('500 MB')).toBeTruthy();
  expect(rows[0].textContent).toContain('75.00%');
  expect(rows[1].textContent).toContain('50.00%');
  expect((rows[1].querySelector('[data-direction="rx"]') as HTMLElement).style.width).toBe('16.66%');
@@ -341,9 +341,9 @@ it('compares unequal recorded totals with independent partial coverage and no ex
 
 it('distinguishes positive below-scale usage from measured zero without inflating bars or quota',async()=>{
  expect(displayUsage('1')).toBe('1 B');
- expect(displayUsage('0')).toBe('0.00 GB');
- expect(displayUsage(null)).toBe('—');
- expect(displayUsage('500000000')).toBe('0.50 GB');
+ expect(displayUsage('0')).toBe('0 B');
+ expect(displayUsage(null)).toBe('Not reported');
+ expect(displayUsage('500000000')).toBe('500 MB');
  vi.mocked(ownerApi).mockResolvedValue({...summary('billing_cycle'),scope:'combined',policy_scope:'combined',quota_gb:1000,current:{...usage,rx_bytes_exact:'1',tx_bytes_exact:'0'},previous:{...usage,rx_bytes_exact:'18446744073709551615',tx_bytes_exact:'0'}});
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0} initialCycle/>);
  const comparison=await screen.findByRole('region',{name:'Reported usage comparison'});
@@ -354,4 +354,16 @@ it('distinguishes positive below-scale usage from measured zero without inflatin
  expect((selected.querySelector('[data-direction="rx"]') as HTMLElement).style.width).toBe('0%');
  expect(screen.getByText('<0.01% recorded')).toBeTruthy();
  expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+it('keeps tiny positive reported coverage distinct from zero in both summary and progress',async()=>{
+ const wall={elapsed_ms:'86400000',rx_observed_wall_ms:'1',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'86399999',tx_unconfirmed_ms:'86400000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false};
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,wall_coverage:wall}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText('Download: <0.01% of elapsed wall time reported');
+ expect(screen.getByText('Upload: 0.00% of elapsed wall time reported')).toBeTruthy();
+ const progress=screen.getByLabelText('Download reported wall-time coverage') as HTMLProgressElement;
+ expect(progress.value).toBeGreaterThan(0);
+ expect(progress.getAttribute('aria-valuetext')).toBe('<0.01%');
+ expect(screen.getByText('(1 ms / 86400000 ms exact)')).toBeTruthy();
 });

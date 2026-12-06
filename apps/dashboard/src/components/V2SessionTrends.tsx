@@ -14,11 +14,11 @@ function TrendPlot({points,label,unit}:{points:TrendPoint[];label:string;unit:st
  const low=unit==='%'?0:min,high=unit==='%'?100:max;
  const fmt=(v:number)=>unit==='Mbps'?formatMbps(v):v.toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit;
  return <figure className="product-session-plot">
-  <div className="analytics-session-value"><strong>{fmt(last.value)}</strong><span className="small muted">Latest sample</span></div><svg viewBox="0 0 240 64" role="img" aria-label={label+' observed session samples: '+points.length+' points; minimum '+fmt(min)+', maximum '+fmt(max)}>
+  <div className="analytics-session-value"><strong>{last.display??fmt(last.value)}</strong><span className="small muted">Latest sample</span></div><svg viewBox="0 0 240 64" role="img" aria-label={label+' observed session samples: '+points.length+' points; minimum '+fmt(min)+', maximum '+fmt(max)}>
    {[8,32,56].map(y=><line key={y} x1="6" x2="234" y1={y} y2={y} stroke="currentColor" opacity=".12"/>)}
-   {points.map(p=><circle key={p.key} cx={6+228*(last.at===first.at?.5:(p.at-first.at)/(last.at-first.at))} cy={56-48*(high===low?.5:(p.value-low)/(high-low))} r={p.key===last.key?4:2.5} fill="var(--chart-primary)"><title>{when(new Date(p.at).toISOString())}: {fmt(p.value)}</title></circle>)}
+   {points.map(p=><circle key={p.key} cx={6+228*(last.at===first.at?.5:(p.at-first.at)/(last.at-first.at))} cy={56-48*(high===low?.5:(p.value-low)/(high-low))} r={p.key===last.key?4:2.5} fill="var(--chart-primary)"><title>{when(new Date(p.at).toISOString())}: {p.display??fmt(p.value)}</title></circle>)}
   </svg>
-  <figcaption className="small muted">{points.length} samples · {fmt(min)} – {fmt(max)}</figcaption>
+  <figcaption className="small muted">{points.length} samples · {fmt(min)} – {fmt(max)} · {unit==='%'?'0–100% scale':'Observed range scale'}</figcaption>
   <span className="small muted">Last: {when(new Date(last.at).toISOString())}</span>
  </figure>;
 }

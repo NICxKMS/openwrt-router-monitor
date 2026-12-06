@@ -6,7 +6,7 @@ import {ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
-import {readableBytes} from '../lib/v2-format';
+import {readableBytes,formatCoverage} from '../lib/v2-format';
 import {displayUsage} from './v2-analytics-format';
 import {Button,Input,QueryState} from './ui/primitives';
 
@@ -44,10 +44,7 @@ function DailyBars({rows,selected,onSelect}:{rows:readonly {day:string;totals:{r
 }
 function bytes(v:string|null){return v===null?'Not reported':v+' B';}
 export function dailyCoverage(covered:string,elapsed:string){
- const denominator=BigInt(elapsed);
- if(!denominator)return 'No elapsed time';
- const basis=BigInt(covered)*10000n/denominator;
- return String(basis/100n)+'.'+String(basis%100n).padStart(2,'0')+'%';
+ return formatCoverage(covered,elapsed).label;
 }
 export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0,initialPeriod}:{device:string;scope:TrafficScope;zone:string;manualRefreshBucket?:number;initialPeriod?:Range}){
  const when=useDisplayTime();

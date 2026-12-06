@@ -13,7 +13,7 @@ import {Button,Card,QueryState} from './ui/primitives';
 type Mode='calendar_month'|'billing_cycle';
 type Totals=UsageTotals;
 
-import {quotaProgress} from '../lib/v2-format';
+import {quotaProgress,formatCoverage} from '../lib/v2-format';
 import {freezeRelation,freezeRelationText} from '../lib/v2-cutover';
 export {decimalGB} from '../lib/v2-format';
 import {displayUsage} from './v2-analytics-format';
@@ -31,20 +31,16 @@ export function reportedHours(value:string|undefined){
 function WallCoverage({value}:{value:Totals['wall_coverage']}){
  if(!value)return <p className="small muted">Unique reported wall-time coverage unavailable.</p>;
  const elapsed=BigInt(value.elapsed_ms);
- function share(covered:string){
-  // Floor instead of rounding up: never turn near-complete into 100%.
-  return elapsed===0n?0:Number(BigInt(covered)*10000n/elapsed)/100;
- }
  return <section className="stack analytics-coverage" aria-label="Reported wall-time coverage">
   <strong>Reported wall-time coverage (lower bound)</strong>
   {elapsed===0n?<p>No elapsed time in this period.</p>:<>
    <p className="small muted">Elapsed period: {reportedHours(value.elapsed_ms)}. Future time is excluded.</p>
    {(['rx','tx'] as const).map(direction=>{
     const label=direction==='rx'?'Download':'Upload',known=direction==='rx'?value.rx_observed_wall_ms:value.tx_observed_wall_ms,unknown=direction==='rx'?value.rx_unconfirmed_ms:value.tx_unconfirmed_ms;
-    const percent=share(known);
-    return <div className="analytics-coverage-row" data-direction={direction} key={direction}><span>{label}: {percent.toFixed(2)}% of elapsed wall time reported</span>
-     <progress max={100} value={percent} aria-label={label+' reported wall-time coverage'}/>
-     <span className="small muted">{reportedHours(known)} recorded · {reportedHours(unknown)} unconfirmed</span>
+    const coverage=formatCoverage(known,value.elapsed_ms);
+    return <div className="analytics-coverage-row" data-direction={direction} key={direction}><span>{label}: {coverage.label} of elapsed wall time reported</span>
+     {coverage.progress!==null&&<progress max={100} value={coverage.progress} aria-label={label+' reported wall-time coverage'} aria-valuetext={coverage.label}/>}
+     <span className="small muted">{reportedHours(known)} recorded · {reportedHours(unknown)} unconfirmed <span className="analytics-exact">({known} ms / {value.elapsed_ms} ms exact)</span></span>
     </div>;
    })}
   </>}
@@ -58,7 +54,7 @@ function PeriodEvidence({compact,children}:{compact:boolean;children:ReactNode})
 }
 function Usage({value}:{value:Totals}){
  return <>
-  <div className="billing-total"><span className="analytics-kicker">Recorded total</span><strong>{displayUsage(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
+  <div className="billing-total"><span className="analytics-kicker">Recorded total</span><strong>{displayUsage(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span>{combined(value.rx_bytes_exact,value.tx_bytes_exact)!==null&&<span className="small muted analytics-exact">Exact total: {combined(value.rx_bytes_exact,value.tx_bytes_exact)} B</span>}</div>
   <div className="billing-breakdown analytics-direction-split">
    <div><span>Downloaded</span><strong>{displayUsage(value.rx_bytes_exact)}</strong><span className="small muted">{value.rx_bytes_exact===null?'Exact bytes unknown':value.rx_bytes_exact+' B (exact)'}</span></div>
    <div><span>Uploaded</span><strong>{displayUsage(value.tx_bytes_exact)}</strong><span className="small muted">{value.tx_bytes_exact===null?'Exact bytes unknown':value.tx_bytes_exact+' B (exact)'}</span></div>
@@ -88,7 +84,7 @@ function CoverageBrief({value,compact=false}:{value:Totals;compact?:boolean}){
  if(!c)return <p className="small muted">Reported elapsed-time coverage unavailable.</p>;
  const elapsed=BigInt(c.elapsed_ms);
  if(elapsed===0n)return <p className="small muted">Coverage not applicable: period has not elapsed.</p>;
- const share=(known:string)=>{const n=BigInt(known)*10000n/elapsed;return String(n/100n)+'.'+String(n%100n).padStart(2,'0')+'%';};
+ const share=(known:string)=>formatCoverage(known,c.elapsed_ms).label;
  return <div className={"analytics-coverage-brief"+(compact?" analytics-coverage-compact":"")}><span className="analytics-kicker">Reported wall-time coverage · lower bound</span><span>Download <strong>{share(c.rx_observed_wall_ms)}</strong> · Upload <strong>{share(c.tx_observed_wall_ms)}</strong></span><span className="small muted">Of {reportedHours(c.elapsed_ms)} elapsed. Not verified uptime or complete ISP accounting.{c.retention_limited?' Retention limited.':''}{c.rx_fragment_limit||c.tx_fragment_limit?' Fragmented coverage.':''}</span></div>;
 }
 function PeriodComparison({current,previous}:{current:Totals;previous:Totals}){

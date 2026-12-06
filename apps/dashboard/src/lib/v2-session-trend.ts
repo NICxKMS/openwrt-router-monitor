@@ -1,6 +1,7 @@
 import type {Overview} from '@nicx/shared/v2/overview';
 import {availableMemory} from './v2-evidence';
-import {coreValues,intervalMbps,measuredInterval,observationState} from './v2-live';
+import {formatMeasuredRate} from './v2-display-rate';
+import {coreValues,exactBytes,measuredInterval,observationState} from './v2-live';
 
 export const trendMetrics=[
  {id:'download',label:'Download',stream:'traffic',unit:'Mbps'},
@@ -9,7 +10,7 @@ export const trendMetrics=[
  {id:'memory',label:'Available RAM',stream:'memory',unit:'MiB'}
 ] as const;
 type Metric=typeof trendMetrics[number]['id'];
-export type TrendPoint={key:string;at:number;value:number};
+export type TrendPoint={key:string;at:number;value:number;display?:string};
 export type SessionTrend={identity:string;series:Partial<Record<Metric,TrendPoint[]>>};
 export const emptyTrend:SessionTrend={identity:'',series:{}};
 const windowMs=30*60*1000;
@@ -37,9 +38,10 @@ export function appendSessionTrend(previous:SessionTrend,o:Overview,current:bool
  if(!current||!o.live||!o.cadence)return pruned;
  const series={...pruned.series};
  const memory=availableMemory(o),traffic=coreValues(o,'traffic'),duration=measuredInterval(o.live.summary.traffic);
+ const rate=(bytes:unknown)=>{const exact=exactBytes(bytes);return exact!==null&&duration!==null&&formatMeasuredRate(exact,duration)!=='—'?Number(exact)*8/duration/1000000:null;};
  const values:Record<Metric,unknown>={
-  download:intervalMbps(traffic?.rx_bytes_delta,duration),
-  upload:intervalMbps(traffic?.tx_bytes_delta,duration),
+  download:rate(traffic?.rx_bytes_delta),
+  upload:rate(traffic?.tx_bytes_delta),
   cpu:coreValues(o,'cpu')?.cpu_pct,
   memory:memory?memory.availableKiB/1024:null
  };
@@ -53,7 +55,7 @@ export function appendSessionTrend(previous:SessionTrend,o:Overview,current:bool
    st.freshness==='within reported publication window'&&
    Number.isFinite(value)&&value>=0&&(m.id!=='cpu'||value<=100)&&at>=end-windowMs&&at<=end){
    const key=r.producer_key+':'+r.revision;
-   if(!old.some(p=>p.key===key)&&(!old.length||at>old[old.length-1].at))old.push({key,at,value});
+   if(!old.some(p=>p.key===key)&&(!old.length||at>old[old.length-1].at))old.push({key,at,value,...(m.id==='download'||m.id==='upload'?{display:formatMeasuredRate(m.id==='download'?traffic?.rx_bytes_delta:traffic?.tx_bytes_delta,duration)}:{})});
   }
   series[m.id]=old.slice(-60);
  }
