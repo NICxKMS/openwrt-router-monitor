@@ -127,12 +127,35 @@ if(fixtureDir)it('renders actual retained 120/240-row native-shaped local PG pag
  }
 });
 
-it('labels observations within one minute with seconds on the selected-history axis',async()=>{
+it('uses requested-window ticks and retains exact observation seconds in a sparse selected-history page',async()=>{
  const times=['2026-12-02T10:00:00Z','2026-12-02T10:00:10Z','2026-12-02T10:00:20Z'];
  rpc.mockReturnValue(reply({...queueResponse,has_more:false,cursor:{at:times[2],producer:row.producer_key,seq:3},rows:times.map((effective_at,i)=>({...row,effective_at,seq:i+1,selected:[queueValue]}))}));
  render(<V2SelectedHistory device="fixture-device" selection={qselection} onBack={()=>{}}/>);dates();
  fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
  const chart=await screen.findByRole('img',{name:'Reported applied bandwidth scatter chart'});
- const labels=[...chart.querySelectorAll('text')].map(t=>t.textContent??'').filter(t=>/\d{2}:\d{2}:\d{2}/.test(t));
+ const labels=[...chart.querySelectorAll('text')].map(t=>t.textContent??'').filter(t=>/\d{2}:\d{2}/.test(t));
  expect(labels).toHaveLength(3);expect(new Set(labels).size).toBe(3);
+ expect(labels[0]).toContain('14:30');expect(labels.at(-1)).toContain('16:30');
+ expect([...chart.querySelectorAll('title')].some(t=>t.textContent?.includes('15:30:10'))).toBe(true);
+});
+
+it('preserves the comparison metric on compatible pages and uses requested time coordinates',async()=>{
+ const early='2026-12-02T09:15:00Z',late='2026-12-02T10:30:00Z';
+ const first={...queueResponse,cursor:{at:early,producer:row.producer_key,seq:1},rows:[{...queueResponse.rows[0],effective_at:early}]};
+ const second={...queueResponse,has_more:false,cursor:{at:late,producer:row.producer_key,seq:2},rows:[{...queueResponse.rows[0],effective_at:late,seq:2}]};
+ rpc.mockReturnValueOnce(reply(first)).mockReturnValueOnce(reply(second));
+ render(<V2SelectedHistory device="fixture-device" selection={qselection} onBack={()=>{}}/>);dates();
+ fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
+ await screen.findByRole('img',{name:'Reported applied bandwidth scatter chart'});
+ fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:'capacity'}});
+ const firstChart=screen.getByRole('img',{name:'Separate capacity estimate scatter chart'});
+ const x=Number(firstChart.querySelector('circle')?.getAttribute('cx'));
+ const lines=firstChart.querySelectorAll('line');
+ const left=Number(lines[0].getAttribute('x1')),right=Number(lines[0].getAttribute('x2'));
+ expect((x-left)/(right-left)).toBeCloseTo(.125);
+ fireEvent.click(screen.getByRole('button',{name:'Next comparison page'}));
+ await screen.findByText(/End of retained rows/);
+ expect((screen.getByLabelText('Comparison metric') as HTMLSelectElement).value).toBe('capacity');
+ expect(screen.getByRole('img',{name:'Separate capacity estimate scatter chart'})).toBeTruthy();
+ expect(rpc).toHaveBeenCalledTimes(2);
 });

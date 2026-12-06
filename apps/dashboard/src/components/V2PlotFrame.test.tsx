@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {axisTicks,plotScale} from './V2PlotFrame';
+import {axisTicks,plotScale,measureTicks} from './V2PlotFrame';
 it('keeps distinct labels at large narrow ranges and at small fractional values',()=>{
  for(const [lo,hi] of [[999999,1000001],[0,.000001],[1e18,1e18+1024],[-52.02,-52]]){
   const ticks=axisTicks(lo,hi);
@@ -20,4 +20,12 @@ it('keeps the shared bounds and marks aligned at narrow and wide dimensions',()=
   expect(s.y(0)).toBe(s.bottom);expect(s.y(100)).toBe(s.top);
   expect(s.x(150)).toBe((s.left+s.right)/2);
  }
+});
+
+it('uses discrete byte ticks and one readable SI multiplier at uint64 scale',()=>{
+ expect(measureTicks(0,1,true,true).ticks.map(t=>t.value)).toEqual([0,1]);
+ const axis=measureTicks(0,Number('18446744073709551615'),true,true);
+ expect(axis.unit).toBe('EB');
+ expect(axis.ticks.every(t=>Number.isInteger(t.value)&&t.label.length<8)).toBe(true);
+ expect(measureTicks(0,1,false).ticks.some(t=>!Number.isInteger(t.value))).toBe(true);
 });
