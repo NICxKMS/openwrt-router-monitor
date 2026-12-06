@@ -116,3 +116,11 @@
 }
 
 .ui04-inline-error { color:var(--red); font-weight:550; overflow-wrap:anywhere; }
+
+/* Task-first threshold editor: native field groups, no nested card per input. */
+.ui04-rule-group { border:0; border-top:1px solid var(--border); padding:12px 0 0; margin:0; min-width:0; }
+.ui04-rule-group legend { font-weight:600; padding-inline-end:8px; }
+.ui04-rule-group .monitor-filter-grid { margin-block:8px 0; align-items:start; }
+.ui04-rule-field { display:grid; gap:6px; min-width:0; }
+.ui04-rule-field .input { min-width:0; width:100%; }
+.ui04-rule-editor .product-rule-summary { border-inline-start:2px solid var(--border); background:none; }
