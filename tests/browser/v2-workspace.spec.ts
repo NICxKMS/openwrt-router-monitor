@@ -102,6 +102,25 @@ for(const theme of ['dark','light'] as const){
  });
 }
 
+// A stored theme must reach the visible fallback before React can mount.
+for(const theme of ['light','dark'] as const)test('Production bootstrap honors the stored '+theme+' theme before the entry bundle executes',async({page})=>{
+ test.skip(process.env.NICX_PROFILE!=='1','Requires production headers and emitted assets');
+ const manifest=JSON.parse(await readFile('apps/dashboard/dist/.vite/manifest.json','utf8'));
+ const entry=Object.values(manifest).find((value:any)=>value.isEntry) as {file:string}|undefined;
+ expect(entry).toBeDefined();
+  await page.addInitScript(value=>localStorage.setItem('nicx-v2:theme',JSON.stringify(value)),theme);
+  // Abort only the fixture's own entry module; no real service is involved.
+  await page.route('/'+entry!.file,route=>route.abort());
+  const response=await page.goto('/');
+  expect(response!.headers()['content-security-policy']).toContain("script-src 'self'");
+  await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content',await page.locator('meta[name="theme-color"]').getAttribute('data-'+theme)??'');
+  await expect(page.locator('.boot-message')).toBeVisible();
+  await expect(page.getByLabel('Email address')).toHaveCount(0);
+  await captureState(page,'Boot without entry bundle '+theme);
+  await page.unroute('/'+entry!.file);
+});
+
 // Exercise retained V2 bookmarks as well as the new product navigation.
 async function openLegacyView(page:Page,section:string){
  await page.evaluate(value=>{location.hash='#v2/'+value;},section);
