@@ -26,6 +26,9 @@ function confirmedEnrollment(value:unknown):{token:string;expires_at:string}|nul
  const local=new Date(instant+offset*60000).toISOString();
  const expectedLocal=match[1]+'-'+match[2]+'-'+match[3]+'T'+match[4]+':'+match[5]+':'+match[6];
  if(local.slice(0,19)!==expectedLocal)return null;
+ // Browser time is not authoritative, but already-past local expiry is not
+ // proof of a usable code. Fail closed and point to possible clock skew.
+ if(instant<=Date.now())return null;
  return {token:v.token,expires_at:v.expires_at};
 }
 type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean;predecessor_id?:string|null;successor_id?:string|null;permanently_retired?:true};
@@ -153,7 +156,7 @@ export function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registe
   try{
    if(kind==='enrollment'){
     const reply=confirmedEnrollment(await ownerApi('/api/v2/enrollment',{name}));
-    if(!reply)throw new Error('Enrollment code was not verified. No credential was displayed; check registration limits before requesting another code.');
+    if(!reply)throw new Error('Enrollment code or expiry was not verified against this browser clock. No credential was displayed. Check the browser clock and registration limits before requesting another code.');
     setSecret({token:reply.token,expires_at:reply.expires_at,kind});
    }else{
     let change=pending;

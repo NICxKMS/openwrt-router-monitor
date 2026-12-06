@@ -17,7 +17,7 @@ vi.mock('./V2ClientNames',()=>({default:()=>null,V2RouterName:({device}:{device:
 
 const id='10000000-0000-4000-8000-000000000001';
 const enrollmentToken='nxe_'+'a'.repeat(64);
-const enrollmentExpiry='2026-12-06T18:00:00+00:00';
+const enrollmentExpiry=new Date(Date.now()+600000).toISOString();
 function mount(device=id){
  let check:(()=>LeaveState|null)|undefined;
  const registrations:(LeaveState|null)[]=[];
@@ -104,13 +104,14 @@ it.each([
  ['timezone missing',{token:enrollmentToken,expires_at:'2026-12-06T18:00:00'}],
  ['wrong expiry type',{token:enrollmentToken,expires_at:123}],
  ['unexpected private field',{token:enrollmentToken,expires_at:enrollmentExpiry,private_secret:'unexpected'}],
+ ['already expired but well shaped',{token:enrollmentToken,expires_at:new Date(Date.now()-60000).toISOString()}],
 ] as const)('rejects malformed enrollment HTTP200 %s without revealing a credential or refreshing router state',async(_scenario,receipt)=>{
  ownerApi.mockResolvedValueOnce(receipt);
  const {onRefresh,check}=mount('');
  const form=screen.getByRole('region',{name:'New device enrollment'});
  fireEvent.change(within(form).getByLabelText('New router name'),{target:{value:'Fixture router'}});
  fireEvent.click(within(form).getByRole('button',{name:'Create V2 enrollment code'}));
- expect((await within(form).findByRole('alert')).textContent).toContain('Enrollment code was not verified');
+ expect((await within(form).findByRole('alert')).textContent).toContain('was not verified against this browser clock');
  expect(screen.queryByLabelText('Enrollment code')).toBeNull();
  expect(screen.queryByRole('button',{name:'Copy'})).toBeNull();
  expect(onRefresh).not.toHaveBeenCalled();
