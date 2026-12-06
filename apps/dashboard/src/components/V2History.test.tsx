@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {mergeHistory,historyScalar,historyDisplayValue,observedSpacing,stepViewport} from './V2History';
+import {mergeHistory,historyScalar,historyDisplayValue,historyPlotDomain,observedSpacing,stepViewport} from './V2History';
 const base={reset_required:false,revision:'10',retention_epoch:'2',has_more:false};
 const point=(seq:number,at:string)=>({producer_key:'1',seq,effective_at:at,values:{cpu_pct:seq}});
 describe('V2 bounded history deltas',()=>{
@@ -74,4 +74,18 @@ it('keeps exact traffic literals in chart inspectors even above numeric precisio
  expect(historyDisplayValue(row,'traffic','secondary')).toBe('0');
  expect(historyDisplayValue({values:{rx_bytes_delta:'9007199254740993'}},'traffic','primary')).toBe('9007199254740993');
  expect(historyDisplayValue({bucket:'2026-12-01',tx_bytes:null},'traffic','secondary')).toBe('—');
+});
+
+it('bounds padding only by the actual measure contract and never clamps reported values',()=>{
+ expect(historyPlotDomain('wifi','secondary',0,0)).toEqual({low:0,high:1});
+ expect(historyPlotDomain('wifi','secondary',100,100)).toEqual({low:99,high:100});
+ expect(historyPlotDomain('connectivity','primary',0,0)).toEqual({low:0,high:1});
+ expect(historyPlotDomain('pressure','primary',0,0)).toEqual({low:0,high:1});
+ expect(historyPlotDomain('sqm','secondary',0,0)).toEqual({low:0,high:1});
+ expect(historyPlotDomain('conntrack','secondary',105,105)).toEqual({low:104,high:106});
+ expect(historyPlotDomain('wifi','primary',-70,-70)).toEqual({low:-71,high:-69});
+ expect(historyPlotDomain('temperature','primary',-12,-5)).toEqual({low:-12,high:0});
+ expect(historyPlotDomain('wifi','secondary',-2,3)).toEqual({low:-2,high:3});
+ expect(historyPlotDomain('wifi','secondary',-2,-2)).toEqual({low:-3,high:-1});
+ expect(historyPlotDomain('cpu','primary',0,0)).toEqual({low:0,high:100});
 });
