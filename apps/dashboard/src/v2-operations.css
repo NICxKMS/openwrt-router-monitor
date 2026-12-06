@@ -160,6 +160,7 @@
 .v2-workspace .product-domain-row {border:0;border-radius:0;background:transparent;gap:8px;padding:12px 16px}
 .v2-workspace .product-domain-row + .product-domain-row {border-top:1px solid var(--border)}
 .v2-workspace .product-domain-row[data-expanded=true] {background:var(--surface-2)}
+.v2-workspace .product-domain-heading {flex-wrap:wrap}
 .v2-workspace .product-domain-heading h3 {font-size:16px}
 .v2-workspace .product-domain-heading p {margin-block:4px 0}
 .v2-workspace .ops-domain-actions {display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;min-width:0;max-width:100%}
@@ -167,7 +168,7 @@
 .v2-workspace .ops-domain-actions .button.ghost {text-decoration:underline;text-underline-offset:3px}
 .v2-workspace .monitor-explorer {margin-block:0}
 .v2-workspace .product-report-counts {margin-block:0;gap:6px}
-.v2-workspace .product-report-counts .product-count {min-height:64px;text-align:start}
+.v2-workspace .product-report-counts .product-count {min-height:48px;text-align:start}
 .v2-workspace .product-report-counts .product-count strong {font-variant-numeric:tabular-nums}
 
 .v2-workspace .monitor-collector-row {align-items:center}

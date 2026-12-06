@@ -16,13 +16,13 @@ import {Button,QueryState} from './ui/primitives';
 
 export type NavigateProduct=(view:ViewIntent)=>void;
 const fmt=(v:unknown,unit:string)=>typeof v==='number'&&Number.isFinite(v)?v.toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit:'—';
-export function EvidenceStatus({overview,current,go,showActions=true,compact=false}:{overview:Overview;current:boolean;go:NavigateProduct;showActions?:boolean;compact?:boolean}){
+export function EvidenceStatus({overview,current,go,compact=false}:{overview:Overview;current:boolean;go:NavigateProduct;compact?:boolean}){
  const when=useDisplayTime(),e=healthEvidence(overview,current);
  const probeText=(e.internet.fresh||e.internet.text==='Reachability not established'?'':'Last report: ')+e.internet.text;
  const reportingText=(current?'':'Last report: ')+e.reporting.text;
  const maintenanceText=(current?'':'Last report: ')+e.maintenance.text;
  const probeDetail=(e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms'))+' · '+e.internet.reason+(!e.internet.fresh&&e.internet.text!=='Reachability not established'?' · Current reachability unconfirmed':'');
- if(compact&&showActions)return <section className="ops-health-quick" aria-label="Connection and reporting health">
+ if(compact)return <section className="ops-health-quick" aria-label="Connection and reporting health">
   <div className="ops-health-signals">
    <button type="button" className="ops-health-cell ops-health-action" aria-label={'Internet probe — '+probeText+' — Inspect probes'} onClick={()=>go({page:'Network',section:'internet'})}>
     <span className="ops-health-label"><Wifi size={16} aria-hidden="true"/> Internet probe <ArrowUpRight size={14} aria-hidden="true"/></span>
@@ -44,8 +44,8 @@ export function EvidenceStatus({overview,current,go,showActions=true,compact=fal
   </details>
  </section>;
  return <section className="product-status" aria-label="Connection and reporting health">
-  <div className="product-status-row"><div className="ops-health-heading"><h3><Wifi size={17} aria-hidden="true"/> Internet probe</h3>{showActions&&<Button variant="ghost" onClick={()=>go({page:'Network',section:'internet'})}>Inspect probes</Button>}</div><strong data-tone={e.internet.tone}><span className="product-status-dot" aria-hidden="true"/>{e.internet.fresh?'':'Last report: '}{e.internet.text}</strong><p className="small muted">{e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms')} · {e.internet.reason}</p></div>
-  <div className="product-status-row"><div className="ops-health-heading"><h3><Radio size={17} aria-hidden="true"/> Router reporting</h3>{showActions&&<Button variant="ghost" onClick={()=>go({page:'Reporting'})}>Check reporting</Button>}</div><strong data-tone={e.reporting.tone}><span className="product-status-dot" aria-hidden="true"/>{current?'':'Last report: '}{e.reporting.text}</strong><p className="small muted">Last upload: {when(overview.live?.last_active_receipt_at)}</p></div>
+  <div className="product-status-row"><div className="ops-health-heading"><h3><Wifi size={17} aria-hidden="true"/> Internet probe</h3></div><strong data-tone={e.internet.tone}><span className="product-status-dot" aria-hidden="true"/>{e.internet.fresh?'':'Last report: '}{e.internet.text}</strong><p className="small muted">{e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms')} · {e.internet.reason}</p></div>
+  <div className="product-status-row"><div className="ops-health-heading"><h3><Radio size={17} aria-hidden="true"/> Router reporting</h3></div><strong data-tone={e.reporting.tone}><span className="product-status-dot" aria-hidden="true"/>{current?'':'Last report: '}{e.reporting.text}</strong><p className="small muted">Last upload: {when(overview.live?.last_active_receipt_at)}</p></div>
   <div className="product-status-row"><div className="ops-health-heading"><h3><Cloud size={17} aria-hidden="true"/> Cloud maintenance</h3></div><strong data-tone={e.maintenance.tone}><span className="product-status-dot" aria-hidden="true"/>{current?'':'Last report: '}{e.maintenance.text}</strong><p className="small muted">Last completion: {when(overview.maintenance.last_run_at)}</p></div>
  </section>;
 }
@@ -57,7 +57,7 @@ export function VitalSummary({overview,area='all',current,go}:{overview:Overview
   {stream:'memory',icon:MemoryStick,gauge:memory?100*memory.availableKiB/memory.totalKiB:null,name:'Available RAM',value:memory?fmt(memory.availableKiB/1024,'MiB'):'—',hint:memory?'of '+fmt(memory.totalKiB/1024,'MiB')+' Linux-managed':'Managed memory unavailable'},
   {stream:'cpu',icon:Cpu,gauge:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu:null,name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?fmt(cpu,'%'):'—',hint:'Overall utilization'},
   {stream:'pressure',icon:Activity,name:'Memory pressure',value:fmt(pressure?.psi_full_avg10,'%'),hint:'PSI full avg10 · some '+fmt(pressure?.psi_some_avg10,'%')},
-  {stream:'temperature',icon:Thermometer,name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?fmt(temp,'°C'):'—',hint:'Reported sensor'}
+  {stream:'temperature',icon:Thermometer,name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?fmt(temp,'°C'):'Not reported',hint:'Reported sensor'}
  ].filter(m=>area==='all'||(area==='network'?m.stream==='traffic':m.stream!=='traffic'));
  const renderMetric=(m:typeof metrics[number])=>{
   const state=observationState(overview,m.stream);
