@@ -100,6 +100,17 @@ int main(int argc,char **argv){
         h.freq[0].value[0]=(struct nv_value){true,1800000};
         h.freq[0].value[1]=(struct nv_value){true,400000};
         h.freq[0].value[2]=(struct nv_value){true,2000000};
+        // Same standard Linux /proc/net/sockstat source-shaped fixture as
+        // kernel-memory-extra-fixture.py. Exercise the real C socket parser
+        // through on-demand SYSTEM helper/child/spool, never fake a JIDU
+        // kernel capability or infer any installed optional package.
+        const char socks[]="sockets: used 15\nTCP: inuse 1 orphan 0 tw 2 alloc 3 mem 4\nUDP: inuse 2 mem 0\nUDPLITE: inuse 1\nRAW: inuse 0\nFRAG: inuse 1 memory 4\n";
+        assert(nv_kmem_sockets(socks,sizeof socks-1,&h.memory));
+        h.memory.captured=true;h.memory_ms=h.source_ms;
+        struct nv_kernel_memory invalid={0};
+        const char corrupt[]="TCP: inuse invalid\n";
+        assert(!nv_kmem_sockets(corrupt,sizeof corrupt-1,&invalid));
+        assert(!invalid.sockets[1][0].present);
         assert(fwrite(&h,1,sizeof h,stdout)==sizeof h);return 0;
     }
     assert(argc==2);

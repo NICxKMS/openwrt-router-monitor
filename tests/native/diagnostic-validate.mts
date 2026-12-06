@@ -25,6 +25,18 @@ for(const line of readFileSync(0,'utf8').trim().split('\n')){
    assert.equal(h.cpu_softirq.HI,'0');
    assert.equal(h.steering.queues[0].rps_cpus,'f');
    assert.equal(h.steering.queues[1].xps_cpus,'3');
+   assert.equal(h.memory.sockets.used,15);
+   assert.equal(h.memory.sockets.TCP.inuse,1);
+   assert.equal(h.memory.sockets.TCP.orphan,0);
+   assert.equal(h.memory.sockets.TCP.tw,2);
+   assert.equal(h.memory.sockets.TCP.alloc,3);
+   assert.equal(h.memory.sockets.TCP.mem,4);
+   assert.equal(h.memory.sockets.UDP.inuse,2);
+   assert.equal(h.memory.sockets.UDP.mem,0);
+   assert.equal(h.memory.sockets.UDPLITE.inuse,1);
+   assert.equal(h.memory.sockets.RAW.inuse,0);
+   assert.equal(h.memory.sockets.FRAG.inuse,1);
+   assert.equal(h.memory.sockets.FRAG.memory,4);
   }
   if(raw.items&&item.detail.kind==='edma'&&item.detail.snapshot.status==='unavailable_or_oversize'){
    assert.deepEqual(item.detail.snapshot,{status:'unavailable_or_oversize'});
