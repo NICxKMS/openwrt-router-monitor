@@ -134,7 +134,7 @@ async function run(){
   await page.getByRole('heading',{name:'Agent status is stale'}).waitFor();
   await page.getByText(/Retained or stale status; not live/).waitFor();
   await page.evaluate(()=>window.panel.unavailable());
-  await page.getByText('Local status unavailable. Last successful readings are retained; they are not live.',{exact:true}).waitFor();
+  await page.getByText('Local status unavailable. Last successful readings are retained; they are not live. Relative attempt ages refer to the last successful read; current ages are unknown.',{exact:true}).waitFor();
   await page.evaluate(()=>window.panel.update({...window.statusFixture,protocol_version:1,native:false,last_success_uptime_s:980,successful_uploads:1}));
   assert.equal(await summary.isVisible(),false);
   await page.getByRole('heading',{name:'Native V2 status unavailable'}).waitFor();
