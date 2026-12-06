@@ -58,13 +58,19 @@ function GroupBrowser({groups,compact=false}:{compact?:boolean;groups:NonNullabl
  const items=groups.map(g=>{
   const base=JSON.stringify([g.kind,g.name,g.package]);
   const occurrence=counts.get(base)??0;counts.set(base,occurrence+1);
-  return {...g,identity:JSON.stringify([base,occurrence])};
+  return {...g,identity:JSON.stringify([base,occurrence]),occurrence};
  });
  const complete=items.length>0&&items.every(g=>g.pss_kb!==null&&g.pss_count===g.count);
+ // Scope the visible name to the same reported occurrence as the disclosure.
+ const nameCounts=new Map<string,number>();
+ for(const g of items)nameCounts.set(g.name,(nameCounts.get(g.name)??0)+1);
+ const groupLabel=(g:typeof items[number])=>(nameCounts.get(g.name)??0)>1
+  ?g.name+' · '+g.kind+(g.package?' · '+g.package:'')+' · occurrence '+(g.occurrence+1)
+  :g.name;
  return <LocalBrowse label="process groups" rows={items} search={g=>[g.name,g.package??'',...g.members.map(m=>m.name)].join(' ')} defaultSort={complete?'pss':'rss'} sorts={[{id:'rss',label:'RSS (largest first)',value:g=>g.rss_kb,descending:true},...(complete?[{id:'pss',label:'PSS (largest first)',value:(g:typeof items[number])=>g.pss_kb,descending:true}]:[]),{id:'name',label:'Group name',value:g=>g.name}]} render={(rows,sort)=><>
     <p className="small muted">{complete&&sort!=='rss'?'PSS is comparable across the reported groups.':'RSS may count shared pages more than once.'} Showing the first {Math.min(8,rows.length)} of {rows.length} matching reported groups in the applied order, not a total for the router.</p>
-    <Bars label={complete&&sort!=='rss'?'Measured group PSS (displayed subset)':'Reported group RSS (displayed subset)'} unit="KiB" rows={rows.slice(0,8).map((g,i)=>({name:g.name+' #'+(i+1),value:complete&&sort!=='rss'?g.pss_kb:g.rss_kb}))}/><Table compact={compact} caption="Reported process and service groups (KiB)" columns={['Group','Kind','Package','Tasks','PSS measured','RSS','PSS']} rows={rows.map(g=>[g.name,g.kind,g.package,g.count,g.pss_count,g.rss_kb,g.pss_kb])}/>
-    {rows.filter(g=>g.members.length>0).map(g=><LazyMemberTable key={g.identity} name={g.name} count={g.count} rows={g.members.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb])} open={expanded.includes(g.identity)} onToggle={open=>setExpanded(previous=>open?[...new Set([...previous,g.identity])]:previous.filter(x=>x!==g.identity))}/>)}
+    <Bars label={complete&&sort!=='rss'?'Measured group PSS (displayed subset)':'Reported group RSS (displayed subset)'} unit="KiB" rows={rows.slice(0,8).map((g,i)=>({name:groupLabel(g)+' #'+(i+1),value:complete&&sort!=='rss'?g.pss_kb:g.rss_kb}))}/><Table compact={compact} caption="Reported process and service groups (KiB)" columns={['Group','Kind','Package','Tasks','PSS measured','RSS','PSS']} rows={rows.map(g=>[g.name,g.kind,g.package,g.count,g.pss_count,g.rss_kb,g.pss_kb])}/>
+    {rows.filter(g=>g.members.length>0).map(g=><LazyMemberTable key={g.identity} name={groupLabel(g)} count={g.count} rows={g.members.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb])} open={expanded.includes(g.identity)} onToggle={open=>setExpanded(previous=>open?[...new Set([...previous,g.identity])]:previous.filter(x=>x!==g.identity))}/>)}
    </>}/>;
 }
 function radioBand(f:number|undefined){return f===undefined?'Unknown band':f>=2400&&f<=2500?'2.4 GHz':f>=4900&&f<5925?'5 GHz':f>=5925&&f<=7125?'6 GHz':'Other band';}
