@@ -128,3 +128,19 @@ it('keeps known raw CPU and memory readings while explaining absent core fields'
   view.unmount();
  }
 });
+
+it('explains missing core rollup measures independently of measured zero and retained observation count',async()=>{
+ const bucket={bucket:'2026-12-01T09:00:00Z',bucket_end:'2026-12-01T10:00:00Z',sample_count:2,valid_status_count:0};
+ for(const [stream,fields,expected] of [
+  ['cpu',{mean:null,min:null,max:null,count:0,secondary_mean:0,secondary_count:1,cpu_interval_mean:null,cpu_window_ms:0},['No numeric observations · 0/2 numeric values','Interval-weighted CPU: No numeric CPU windows','Load 1 mean: 0 (1 numeric values)']],
+  ['memory',{mean:0,min:0,max:0,count:1,secondary_mean:null,secondary_count:0},['Mean 0 · min 0 · max 0 · 1/2 numeric values','Used-memory sample mean: No numeric observations']],
+  ['temperature',{mean:null,min:null,max:null,count:0},['No numeric observations · 0/2 numeric values']],
+ ] as const){
+  rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:{revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows:[{...bucket,...fields}]},error:null})}));
+  const view=render(<V2History id="fixture-device" initial={{page:'History',stream,tier:'hour',range:{from:'2026-12-01T09:00:00Z',to:'2026-12-01T11:00:00Z'}}}/>);
+  const table=await screen.findByRole('table');
+  for(const label of expected)expect(table.textContent).toContain(label);
+  expect(table.textContent).not.toContain('— %');
+  view.unmount();
+ }
+});

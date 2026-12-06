@@ -187,9 +187,9 @@ function Value({r,stream}:{r:Row;stream:string}){
   return <div key={k}><strong>{spec.label}</strong>: {value===null?historyMissingReason(r,count):'Mean '+fmt(value)+' '+spec.unit}
    <div className="small muted">{value!==null&&<>Min {fmt(lo)} · max {fmt(hi)} {spec.unit} · </>}{fmt(count)} / {fmt(r.sample_count)} accepted observations with numeric value</div></div>;
  })}<div className="small muted">{fmt(r.valid_status_count)} / {fmt(r.sample_count)} observations marked valid (partial may report individual fields).</div></div>;
- if(r.bucket)return <div>Mean {fmt(r.mean)} · min {fmt(r.min)} · max {fmt(r.max)} · {fmt(r.count)}/{fmt(r.sample_count)} numeric values
- {stream==='cpu'&&<p className="small muted">Interval-weighted CPU: {fmt(r.cpu_interval_mean)} % · {fmt(r.cpu_window_ms)} ms summed windows. Load 1 mean: {fmt(r.secondary_mean)} ({fmt(r.secondary_count)} numeric values).</p>}
- {stream==='memory'&&<p className="small muted">Used-memory sample mean: {fmt(r.secondary_mean)} % ({fmt(r.secondary_count)} numeric values).</p>}
+ if(r.bucket)return <div>{r.mean==null?historyMissingReason(r,r.count):<>Mean {fmt(r.mean)} · min {fmt(r.min)} · max {fmt(r.max)}</>} · {fmt(r.count)}/{fmt(r.sample_count)} numeric values
+ {stream==='cpu'&&<p className="small muted">Interval-weighted CPU: {r.cpu_interval_mean==null?(r.cpu_window_ms===0?'No numeric CPU windows':historyMissingReason(r)) : fmt(r.cpu_interval_mean)+' %'} · {fmt(r.cpu_window_ms)} ms summed windows. Load 1 mean: {r.secondary_mean==null?historyMissingReason(r,r.secondary_count):fmt(r.secondary_mean)} ({fmt(r.secondary_count)} numeric values).</p>}
+ {stream==='memory'&&<p className="small muted">Used-memory sample mean: {r.secondary_mean==null?historyMissingReason(r,r.secondary_count):fmt(r.secondary_mean)+' %'} ({fmt(r.secondary_count)} numeric values).</p>}
  {r.valid_status_count!==undefined&&<p className="small muted">{r.valid_status_count}/{fmt(r.sample_count)} observations marked valid; partial observations may contain values.</p>}</div>;
  const fields=[...new Set([...(coreHistoryFields[stream]??[]),...Object.keys(r.values??{})])];
  return <span>{fields.map(k=>k.replaceAll('_',' ')+': '+(r.values?.[k]==null?historyMissingReason(r):fmt(r.values[k]))).join(' · ')||statuses[r.status??0]||'No numeric values'}</span>;
