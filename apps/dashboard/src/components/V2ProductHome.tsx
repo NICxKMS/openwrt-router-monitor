@@ -15,7 +15,7 @@ import type {ViewIntent} from '../lib/v2-view-intent';
 import {Button,QueryState} from './ui/primitives';
 
 export type NavigateProduct=(view:ViewIntent)=>void;
-const fmt=(v:unknown,unit:string)=>typeof v==='number'&&Number.isFinite(v)?v.toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit:'—';
+const fmt=(v:unknown,unit:string)=>typeof v==='number'&&Number.isFinite(v)?v!==0&&Math.abs(v)<.01?(v<0?'>-0.01':'<0.01')+' '+unit:v.toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit:'Not reported';
 export function EvidenceStatus({overview,current,go,compact=false}:{overview:Overview;current:boolean;go:NavigateProduct;compact?:boolean}){
  const when=useDisplayTime(),e=healthEvidence(overview,current);
  const probeText=(e.internet.fresh||e.internet.text==='Reachability not established'?'':'Last report: ')+e.internet.text;
@@ -52,22 +52,22 @@ export function EvidenceStatus({overview,current,go,compact=false}:{overview:Ove
 export function VitalSummary({overview,area='all',current,go}:{overview:Overview;area?:'all'|'network'|'system';current:boolean;go:NavigateProduct}){
  const memory=availableMemory(overview),traffic=coreValues(overview,'traffic'),duration=measuredInterval(overview.live?.summary.traffic),cpu=coreValues(overview,'cpu')?.cpu_pct,temp=coreValues(overview,'temperature')?.temp_c,pressure=currentSelective(overview,'pressure');
  const metrics=[
-  {stream:'traffic',icon:ArrowDown,name:'Download',value:formatMeasuredRate(traffic?.rx_bytes_delta,duration),rawBytes:traffic?.rx_bytes_delta,hint:duration===null?'Measured interval unknown':duration+' s measured interval'},
-  {stream:'traffic',icon:ArrowUp,name:'Upload',value:formatMeasuredRate(traffic?.tx_bytes_delta,duration),rawBytes:traffic?.tx_bytes_delta,hint:duration===null?'Measured interval unknown':duration+' s measured interval'},
-  {stream:'memory',icon:MemoryStick,gauge:memory?100*memory.availableKiB/memory.totalKiB:null,name:'Available RAM',value:memory?fmt(memory.availableKiB/1024,'MiB'):'—',hint:memory?'of '+fmt(memory.totalKiB/1024,'MiB')+' Linux-managed':'Managed memory unavailable'},
-  {stream:'cpu',icon:Cpu,gauge:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu:null,name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?fmt(cpu,'%'):'—',hint:'Overall utilization'},
-  {stream:'pressure',icon:Activity,name:'Memory pressure',value:fmt(pressure?.psi_full_avg10,'%'),hint:'PSI full avg10 · some '+fmt(pressure?.psi_some_avg10,'%')},
-  {stream:'temperature',icon:Thermometer,name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?fmt(temp,'°C'):'Not reported',hint:'Reported sensor'}
+  {id:'download',direction:'rx',chartMetric:'primary' as const,stream:'traffic',icon:ArrowDown,name:'Download',value:formatMeasuredRate(traffic?.rx_bytes_delta,duration),rawBytes:traffic?.rx_bytes_delta,hint:duration===null?'Measured interval unknown':duration+' s measured interval'},
+  {id:'upload',direction:'tx',chartMetric:'secondary' as const,stream:'traffic',icon:ArrowUp,name:'Upload',value:formatMeasuredRate(traffic?.tx_bytes_delta,duration),rawBytes:traffic?.tx_bytes_delta,hint:duration===null?'Measured interval unknown':duration+' s measured interval'},
+  {id:'available-memory',stream:'memory',icon:MemoryStick,gauge:memory?100*memory.availableKiB/memory.totalKiB:null,name:'Available RAM',value:memory?fmt(memory.availableKiB/1024,'MiB'):'—',hint:memory?'of '+fmt(memory.totalKiB/1024,'MiB')+' Linux-managed':'Managed memory unavailable'},
+  {id:'cpu',stream:'cpu',icon:Cpu,gauge:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu:null,name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?fmt(cpu,'%'):'—',hint:'Overall utilization'},
+  {id:'memory-stalls',chartMetric:'secondary' as const,stream:'pressure',icon:Activity,name:'Memory pressure',value:fmt(pressure?.psi_full_avg10,'%'),hint:'Full PSI avg10 · Some '+fmt(pressure?.psi_some_avg10,'%')},
+  {id:'temperature',stream:'temperature',icon:Thermometer,name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?fmt(temp,'°C'):'Not reported',hint:'Reported sensor'}
  ].filter(m=>area==='all'||(area==='network'?m.stream==='traffic':m.stream!=='traffic'));
  const renderMetric=(m:typeof metrics[number])=>{
   const state=observationState(overview,m.stream);
   const normal=current&&state.quality==='Valid'&&state.freshness==='within reported publication window'&&state.policy==='enabled';
-  return <div className="product-vital" data-stream={m.stream} data-direction={m.name==='Download'?'rx':m.name==='Upload'?'tx':undefined} key={m.name}>
+  return <div className="product-vital" data-stream={m.stream} data-direction={'direction' in m?m.direction:undefined} key={m.id}>
    <div className="product-vital-head">
-    <Button className="product-icon-link" variant="ghost" aria-label={"View "+m.name+" history"} onClick={()=>go({page:"Explore",stream:m.stream,...(m.name==="Upload"||m.name==="Memory pressure"?{chartMetric:"secondary" as const}:{})})}><span className="ops-vital-label"><m.icon size={17} aria-hidden="true"/> {m.name}</span><ArrowUpRight size={17} aria-hidden="true"/></Button>
+    <Button className="product-icon-link" variant="ghost" aria-label={"View "+m.name+" history"} onClick={()=>go({page:"Explore",stream:m.stream,...("chartMetric" in m?{chartMetric:m.chartMetric}:{})})}><span className="ops-vital-label"><m.icon size={17} aria-hidden="true"/> {m.name}</span><ArrowUpRight size={17} aria-hidden="true"/></Button>
    </div>
-   <strong>{m.value}</strong>{"rawBytes" in m&&m.rawBytes!=null&&duration!==null&&<span className="small muted ops-exact-rate">{m.rawBytes} B over {duration} s (exact interval)</span>}
-   {"gauge" in m&&m.gauge!=null&&<progress className="product-vital-meter" data-confirmed={normal||undefined} max={100} value={m.gauge} aria-label={m.name==="Available RAM"?"Available share of managed RAM":"CPU utilization"}/>}
+   <strong data-unavailable={m.value==="Not reported"||m.value==="—"||undefined}>{m.value==="—"?"Not reported":m.value}</strong>{"rawBytes" in m&&m.rawBytes!=null&&duration!==null&&<span className="small muted ops-exact-rate">{m.rawBytes} B over {duration} s (exact interval)</span>}
+   {"gauge" in m&&m.gauge!=null&&<progress className="product-vital-meter" data-confirmed={normal||undefined} max={100} value={m.gauge} aria-label={m.id==="available-memory"?"Available share of managed RAM":"CPU utilization"}/>}
    {!("rawBytes" in m&&m.rawBytes!=null&&duration!==null)&&<span className="small muted">{m.hint}</span>}
    <span className="small muted product-vital-provenance" data-current={normal||undefined}>{normal?'Reported '+(state.ageMs===null?'at unknown time':state.ageMs<60000?Math.floor(state.ageMs/1000)+'s before snapshot':Math.floor(state.ageMs/60000)+'m before snapshot'):state.quality+' · '+(state.policy==='disabled'?'Disabled by reported policy':state.freshness)+(current?'':' · retained read')}</span>
   </div>;
