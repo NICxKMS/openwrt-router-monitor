@@ -24,12 +24,12 @@ describe('V2 monthly usage card',()=>{
  it('switches modes without saving policy, and navigates using the pinned revision',async()=>{
   vi.mocked(ownerApi).mockImplementation(async(path)=>{const params=new URLSearchParams(path.split('?')[1]);const current=summary(params.get('mode')==='billing_cycle'?'billing_cycle':'calendar_month');return params.get('reference')==='2026-11-07T18:29:59.999Z'&&params.get('revision')==='1'?{...current,start_date:'2026-10-08',end_date:'2026-11-08',start_at:'2026-10-07T18:30:00Z',end_at:'2026-11-07T18:30:00Z',previous_start_date:'2026-09-08'}:current;});
   render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
-  await screen.findByText(/2026-11-01 → 2026-12-01/);
+  await screen.findByText(/2026-11-01 → 2026-12-01/,{selector:'.analytics-range'});
   openContext();fireEvent.click(screen.getByRole('button',{name:'Billing cycle'}));
-  await screen.findByText(/2026-11-08 → 2026-12-08/);
+  await screen.findByText(/2026-11-08 → 2026-12-08/,{selector:'.analytics-range'});
   expect(vi.mocked(ownerApi).mock.calls.every(c=>c[2]==='GET')).toBe(true);
   fireEvent.click(screen.getByRole('button',{name:'Previous period'}));
-  await screen.findByText(/2026-10-08 → 2026-11-08 \(end exclusive\)/);
+  await screen.findByText(/2026-10-08 → 2026-11-08 \(end exclusive\)/,{selector:'.analytics-range'});
   const params=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)?.[0].split('?')[1]);
   expect(params.get('revision')).toBe('1');expect(params.get('reference')).toBe('2026-11-07T18:29:59.999Z');
  });
@@ -118,7 +118,7 @@ it('exports only the selected ledger and exact comparison values without another
   return {...summary('calendar_month'),scope,policy_revision:'9007199254740993',current:exact};
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
- await screen.findByText(/2026-11-01 → 2026-12-01/);
+ await screen.findByText(/2026-11-01 → 2026-12-01/,{selector:'.analytics-range'});
  openContext();fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
  await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('scope=usbwan'));
  await waitFor(()=>expect((screen.getByRole('button',{name:'Export usage JSON'}) as HTMLButtonElement).disabled).toBe(false));
@@ -169,7 +169,7 @@ it('discovers arbitrary retained scopes lazily, pages without accumulating and p
   return {...summary('calendar_month'),scope,policy_scope:scope,policy_revision:scope==='combined'?'1':'3',timezone:scope==='combined'?'Asia/Kolkata':'UTC',current:{...usage,rx_bytes_exact:scope==='combined'?null:'18446744073709551615',tx_bytes_exact:scope==='combined'?null:'0'}};
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
- await screen.findByText(/2026-11-01 → 2026-12-01/);
+ await screen.findByText(/2026-11-01 → 2026-12-01/,{selector:'.analytics-range'});
  expect(vi.mocked(ownerApi).mock.calls.some(c=>c[0].includes('billing-scopes'))).toBe(false);
  openContext();fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
  await screen.findByText(scopeA,{exact:true});
@@ -194,7 +194,7 @@ it('rejects a wrong-device catalog and an out-of-order continuation',async()=>{
   return summary('calendar_month');
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
- await screen.findByText(/2026-11-01 → 2026-12-01/);
+ await screen.findByText(/2026-11-01 → 2026-12-01/,{selector:'.analytics-range'});
  openContext();fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
  await screen.findByText('Unexpected billing catalog device or continuation');
  expect(screen.queryByRole('button',{name:'View ledger '+scopeA})).toBeNull();
@@ -288,7 +288,7 @@ it('keeps product scope controls mounted during a ledger change and a failed rea
   return {...summary('calendar_month'),scope:'combined'};
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0} periodDaily/>);
- await screen.findByText(/2026-11-01 → 2026-12-01/);
+ await screen.findByText(/2026-11-01 → 2026-12-01/,{selector:'.analytics-range'});
  openContext();const selector=screen.getByLabelText('Traffic scope');
  selector.focus();
  fireEvent.change(selector,{target:{value:'wan'}});
@@ -368,4 +368,18 @@ it('keeps tiny positive reported coverage distinct from zero in both summary and
  expect(progress.value).toBeGreaterThan(0);
  expect(progress.getAttribute('aria-valuetext')).toBe('<0.01%');
  expect(screen.getByText('(1 ms / 86400000 ms exact)')).toBeTruthy();
+});
+
+it('shows an unbounded exact quota ratio and overage without claiming ISP remaining allowance',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue({...summary('billing_cycle'),scope:'combined',policy_scope:'combined',quota_gb:1,current:{...usage,rx_bytes_exact:'1250000000',tx_bytes_exact:'500000000'}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} initialCycle/>);
+ const progress=await screen.findByLabelText('Known usage as a share of quota') as HTMLProgressElement;
+ expect(progress.value).toBe(100);
+ expect(progress.getAttribute('aria-valuetext')).toBe('175% recorded against configured quota');
+ expect(screen.getByText('1750000000 B / 1000000000 B')).toBeTruthy();
+ expect(screen.getByText('750 MB recorded above configured quota')).toBeTruthy();
+ expect(screen.getByText(/not guaranteed remaining allowance/)).toBeTruthy();
+ expect(screen.getByText('Recorded total').compareDocumentPosition(progress)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(progress.compareDocumentPosition(screen.getByRole('region',{name:'Reported usage comparison'}))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(ownerApi).toHaveBeenCalledTimes(1);
 });
