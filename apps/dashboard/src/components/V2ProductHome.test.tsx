@@ -91,7 +91,8 @@ it('does not round unequal small managed-memory values to the same apparent amou
 it('makes a known disabled internet probe explicit without suggesting the router stopped reporting',()=>{
  const o=fixture();
  o.cadence={revision:2,streams:{cpu:{sample_ms:10000,publish_ms:60000,points:6}}};
- o.live!.summary.connectivity.policy_revision=1;
+ // An exact current-revision native cadence can prove this stream disabled.
+ o.live!.summary.connectivity.policy_revision=2;
  const valid=overviewSchema.parse(o);
  const {rerender}=render(<EvidenceStatus overview={valid} current go={vi.fn()} compact/>);
  const health=within(screen.getByRole('region',{name:'Connection and reporting health'}));
@@ -104,6 +105,14 @@ it('makes a known disabled internet probe explicit without suggesting the router
  expect(details.textContent).toMatch(/IPv4 probe reached target/);
  expect(details.textContent).toMatch(/0 ms/);
  expect(details.textContent).toMatch(/Current reachability unconfirmed/);
+ // A newer or older observed policy revision contradicts this cadence:
+ // neither current disablement nor current probe success is established.
+ o.live!.summary.connectivity.policy_revision=1;
+ rerender(<EvidenceStatus overview={o} current go={vi.fn()} compact/>);
+ expect(probe.textContent).not.toMatch(/disabled/i);
+ expect(probe.querySelector('strong')?.getAttribute('data-tone')).toBe('neutral');
+ expect(details.textContent).toMatch(/different policy revision/);
+ o.live!.summary.connectivity.policy_revision=2;
  rerender(<EvidenceStatus overview={o} current={false} go={vi.fn()} compact/>);
  expect(probe.textContent).toMatch(/Last reported policy.*disabled/i);
  rerender(<EvidenceStatus overview={o} current go={vi.fn()}/>);

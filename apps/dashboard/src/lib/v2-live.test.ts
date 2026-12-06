@@ -82,7 +82,28 @@ describe('structural timezone provenance',()=>{
 describe('additive overview contract',()=>{
  it('does not judge a previous policy against the new policy threshold',()=>{
   const o=fixture();o.live!.summary.cpu={...obs(1,120001),policy_revision:6};
-  expect(observationState(o,'cpu')).toMatchObject({priorPolicy:true,freshness:'different policy revision · freshness threshold unknown'});
+  expect(observationState(o,'cpu')).toMatchObject({priorPolicy:true,policy:'unknown',freshness:'different policy revision · freshness threshold unknown'});
+ });
+ it('does not claim disabled or enabled when an active producer reports a different policy revision',()=>{
+  const o=fixture();
+  // The latest SQL owner overview can contain a preceding cadence snapshot
+  // while a newer collector observation is already committed for this producer.
+  o.live!.summary.connectivity={...obs(2,1),policy_revision:8};
+  expect(observationState(o,'connectivity')).toMatchObject({
+   quality:'Partial',policy:'unknown',priorPolicy:true,
+   freshness:'different policy revision · freshness threshold unknown'
+  });
+  o.live!.summary.cpu={...obs(1,1),policy_revision:8};
+  expect(observationState(o,'cpu').policy).toBe('unknown');
+  // Matching same-producer policy revision confirms the known enabled stream
+  // and allows known absence to retain the existing native disabled meaning.
+  o.live!.summary.cpu.policy_revision=7;
+  o.live!.summary.connectivity.policy_revision=7;
+  expect(observationState(o,'cpu').policy).toBe('enabled');
+  expect(observationState(o,'connectivity').policy).toBe('disabled');
+  // A different producer still cannot establish current measurement freshness.
+  o.live!.summary.cpu.producer_key='1';
+  expect(observationState(o,'cpu')).toMatchObject({prior:true,freshness:'prior producer observation'});
  });
  it('uses measured monotonic interval and refuses absent or invalid durations',()=>{
   expect(measuredInterval({...obs(),source_ms:11000,interval_start_ms:1000})).toBe(10);

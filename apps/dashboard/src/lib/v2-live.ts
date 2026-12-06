@@ -7,9 +7,12 @@ const quality=['Unknown','Valid','Partial','Unavailable','Unsupported','Skipped'
 export function observationState(o:Overview,stream:string){
  const observation=o.live?.summary[stream];
  const applied=o.cadence?.streams[stream as keyof NonNullable<Overview['cadence']>['streams']];
- const policy=o.cadence===null?'unknown':applied?'enabled':'disabled';
  const prior=!!observation&&observation.producer_key!==o.live?.active_producer_key;
  const priorPolicy=!!observation&&o.cadence!==null&&observation.policy_revision!=null&&observation.policy_revision!==o.cadence.revision;
+ // This revision's full reported cadence is authoritative only for observations
+ // from the same policy revision. A mismatched observation must not be called
+ // disabled (or currently enabled) until a matching policy snapshot is known.
+ const policy=o.cadence===null||priorPolicy?'unknown':applied?'enabled':'disabled';
  const age=observation?Date.parse(o.observed_at)-Date.parse(observation.effective_at):NaN;
  const ageMs=Number.isFinite(age)&&age>=0?age:null;
  const freshness=!observation?'never observed':prior?'prior producer observation':ageMs===null||observation.clock_quality===0?'observation clock uncertain':priorPolicy?'different policy revision · freshness threshold unknown':!applied?'freshness threshold unknown':ageMs>2*applied.publish_ms?'stale':'within reported publication window';
