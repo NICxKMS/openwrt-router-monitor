@@ -779,7 +779,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('table',{name:'Kernel queue disciplines'})).toBeVisible();
  await page.getByRole('checkbox',{name:'wan · cake · 1: · root'}).check();
  const beforeSelected=historyReads;
- await page.getByRole('button',{name:'Open selected history'}).click();
+ await page.getByRole('button',{name:'Inspect selected history'}).click();
  await expect(page.getByRole('heading',{name:'Selected SQM history'})).toBeVisible();
  expect(selectedReads).toBe(0);
  await page.getByRole('button',{name:'Read first comparison page'}).click();
@@ -1380,7 +1380,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('region',{name:'Reporting status summary'})).toBeVisible();
  await page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/Needs inspection/}).click();
  await expect(page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/Needs inspection/})).toHaveAttribute('aria-pressed','true');
- await page.getByRole('button',{name:'All reported states',exact:true}).click();
+ await page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/^All reported states/}).click();
  await audit(page,'Product Reporting evidence');
  await expect(primary.getByRole('button',{name:'Reporting',exact:true,includeHidden:true})).toHaveAttribute('aria-current','page');
  await navigatePrimary(page,'Home');
@@ -1422,7 +1422,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Traffic management',exact:true}).click();
  await page.getByRole('checkbox',{name:'wan · cake · 1: · root'}).check();
  const selectedBeforeReturn=selectedReads;
- await page.getByRole('button',{name:'Open selected history'}).click();
+ await page.getByRole('button',{name:'Inspect selected history'}).click();
  await expect(page.getByRole('heading',{name:'Selected SQM history'})).toBeVisible();
  expect(selectedReads).toBe(selectedBeforeReturn);
  await page.getByRole('button',{name:'Back to collector details'}).click();
