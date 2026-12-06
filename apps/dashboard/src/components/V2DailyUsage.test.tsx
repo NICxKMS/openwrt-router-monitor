@@ -45,12 +45,17 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  const today=await screen.findByRole('region',{name:'Today recorded usage'});
  expect(today.textContent).toContain('≈18.45 EB');
  expect(ownerApi).toHaveBeenCalledTimes(3);
+ fireEvent.click(screen.getByRole('button',{name:'Today'}));
+ expect(ownerApi).toHaveBeenCalledTimes(3);
+ expect(screen.getByRole('button',{name:'Refresh daily range'})).toBeTruthy();
  const todayQuery=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)![0].split('?')[1]);
  expect(Date.parse(todayQuery.get('to')!)-Date.parse(todayQuery.get('from')!)).toBe(86400000);
  fireEvent.click(screen.getByRole('button',{name:'Last 30 calendar days'}));
  await waitFor(()=>expect(screen.getAllByRole('row')).toHaveLength(31));
  const monthQuery=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)![0].split('?')[1]);
  expect(Date.parse(monthQuery.get('to')!)-Date.parse(monthQuery.get('from')!)).toBe(30*86400000);
+ expect(ownerApi).toHaveBeenCalledTimes(4);
+ fireEvent.click(screen.getByRole('button',{name:'Last 30 calendar days'}));
  expect(ownerApi).toHaveBeenCalledTimes(4);
  expect(screen.getByRole('region',{name:'Today recorded usage'}).textContent).toContain('Not reported');
  const chart=screen.getByRole('figure');

@@ -34,6 +34,8 @@ describe('V2 monthly usage card',()=>{
   expect(params.get('revision')).toBe('1');expect(params.get('reference')).toBe('2026-11-07T18:29:59.999Z');
   const reads=vi.mocked(ownerApi).mock.calls.length;
   openContext();fireEvent.click(screen.getByRole('button',{name:'Billing cycle'}));
+  expect(screen.getByLabelText('Traffic scope').getAttribute('aria-describedby')).toBe('billing-context-change-note');
+  expect(screen.getByText(/Changing the period type or ledger opens the current period/)).toBeTruthy();
   expect(vi.mocked(ownerApi).mock.calls).toHaveLength(reads);
   expect(screen.getByText(/2026-10-08 → 2026-11-08 \(end exclusive\)/,{selector:'.analytics-range'})).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'Return to current period'}));
@@ -184,7 +186,10 @@ it('discovers arbitrary retained scopes lazily, pages without accumulating and p
  openContext();fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
  await screen.findByText(scopeA,{exact:true});
  expect(screen.getByText('Not in last reported topology (retained)')).toBeTruthy();
- fireEvent.click(screen.getByRole('button',{name:'View ledger '+scopeB}));
+ const openLedger=screen.getByRole('button',{name:'View ledger '+scopeB});
+ expect(openLedger.textContent).toBe('View ledger');
+ expect(openLedger.getAttribute('aria-describedby')).toBe('billing-context-change-note');
+ fireEvent.click(openLedger);
  await screen.findByText('18446744073709551615 B (exact)');
  expect((screen.getByLabelText('Traffic scope') as HTMLSelectElement).value).toBe(scopeB);
  fireEvent.click(screen.getByRole('button',{name:'Next identities'}));

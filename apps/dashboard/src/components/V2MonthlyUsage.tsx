@@ -119,7 +119,7 @@ function ScopeCatalog({device,selected,choose,disabled,refresh}:{device:string;s
   return {data,error:null};
  },[device,after],[reload,refresh]);
  const data=q.data,filtered=data?.scopes.filter(row=>row.scope.toLowerCase().includes(filter.trim().toLowerCase()))??[],usable=q.isCurrent&&!q.refreshing&&!q.refreshError&&!q.error;
- return <section className="stack" aria-label="Retained uplink identities">
+ return <section className="stack" aria-label="Retained uplink identities" aria-describedby="billing-context-change-note">
   <h3>Retained uplink identities</h3>
   <p className="small muted">Opaque accounting IDs, not interface names. The last reported topology can be stale; an inactive ID may still have valid history. Only one page of up to 100 identities is retained in this view.</p>
   <div role="group" aria-label="Uplink catalog navigation"><Button disabled={after===null||q.loading||q.refreshing} onClick={()=>setAfter(null)}>First identities</Button><Button disabled={!usable||!data?.next} onClick={()=>setAfter(data!.next)}>Next identities</Button><Button disabled={q.loading||q.refreshing} onClick={()=>setReload(v=>v+1)}>Refresh identities</Button></div>
@@ -128,7 +128,7 @@ function ScopeCatalog({device,selected,choose,disabled,refresh}:{device:string;s
    <label>Filter this loaded page <input type="search" value={filter} onChange={e=>setFilter(e.currentTarget.value)}/></label><p className="small muted">{filtered.length} of {data.scopes.length} identities on this page. Not a search of other pages.</p>{!filtered.length?<p>{data.scopes.length?'No matches on this page.':'No retained identities on this page.'}</p>:<div className="stack">{filtered.map(row=><div key={row.scope} className="monitor-ledger-row">
     <strong><code>{row.scope}</code></strong><p>{row.configured===true?'In last reported topology':row.configured===false?'Not in last reported topology (retained)':'Membership unknown'}</p>
     <p className="small muted">Calendar: day {row.start_day} · {row.timezone} · {row.policy_scope===row.scope?'Independent policy':'Inherited combined calendar'} · revision {row.policy_revision}. {row.quota_gb===null?'No independent quota':row.quota_gb+' GB quota'}</p>
-    <Button disabled={!usable||disabled||selected===row.scope} onClick={()=>choose(row.scope)}>{selected===row.scope?'Selected ledger':'View ledger '+row.scope}</Button>
+    <Button aria-label={selected===row.scope?'Selected ledger':'View ledger '+row.scope} aria-describedby="billing-context-change-note" disabled={!usable||disabled||selected===row.scope} onClick={()=>choose(row.scope)}>{selected===row.scope?'Selected ledger':'View ledger'}</Button>
    </div>)}</div>}
   </>}</QueryState>
  </section>;
@@ -197,11 +197,12 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   {catalogOpen&&<ScopeCatalog device={deviceId} selected={scope} choose={chooseScope} disabled={saving||!!edit} refresh={refresh+manualRefreshBucket}/>}
  </section>;
  const controls=<section className="analytics-billing-controls" aria-label="Billing period and ledger controls">
-  <div className="monitor-filter-grid monitor-usage-controls"><div role="group" aria-label="Usage period">
+  <div className="monitor-filter-grid monitor-usage-controls"><div role="group" aria-label="Usage period" aria-describedby="billing-context-change-note">
    <Button aria-pressed={mode==='calendar_month'} disabled={saving||!!edit} onClick={()=>choose('calendar_month')}>Calendar month</Button>
    <Button aria-pressed={mode==='billing_cycle'} disabled={saving||!!edit} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
   </div>
-  <label>Traffic scope <select value={scope} disabled={saving||!!edit} onChange={e=>chooseScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option>{uplinkScopeIdSchema.safeParse(scope).success&&<option value={scope}>Selected retained uplink</option>}</select></label></div>
+  <label>Traffic scope <select aria-describedby="billing-context-change-note" value={scope} disabled={saving||!!edit} onChange={e=>chooseScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option>{uplinkScopeIdSchema.safeParse(scope).success&&<option value={scope}>Selected retained uplink</option>}</select></label></div>
+ <p className="small muted" id="billing-context-change-note">Changing the period type or ledger opens the current period for that selection, using its applicable calendar. A different selection leaves the historical or incident period; reselecting the active choice keeps it.</p>
  {ledgerActions}
  </section>;
  const [contextOpen,setContextOpen]=useState(false);
