@@ -1273,6 +1273,39 @@ esac
         owner.unlink()
         self.assertFalse(self.rpc('status', {})['running'])
 
+    def test_current_rpc_reads_actual_native_status_serializer(self):
+        # The native runner sets this to output of unchanged daemon.c
+        # status_write(), not manually authored RPC test JSON.
+        source=os.environ.get('NICX_NATIVE_STATUS_FIXTURE')
+        if not source:
+            self.skipTest('native status fixture is exercised by tests/native/run.sh')
+        native=[json.loads(line) for line in Path(source).read_text().splitlines()]
+        self.assertEqual(len(native),2)
+        self.write_tool('uci', '''#!/bin/sh
+case "$3" in
+  *.protocol_version) echo 2;;
+  *.enabled) echo 1;;
+  *.endpoint) echo https://beta.router.nicx.me;;
+  *.device_id) echo 12345678-1234-4123-8123-123456789abc;;
+  *) exit 1;;
+esac
+''')
+        (self.state/'lock').mkdir()
+        (self.state/'lock'/'pid').write_text(str(os.getpid())+'\n')
+        for measured in native:
+            (self.state/'status.json').write_text(json.dumps(measured))
+            actual=self.rpc('status', {})
+            for field in ('running','native','protocol_version','boot_id',
+                          'device_id','producer_id','applied_policies',
+                          'collector_attempts','queue_record_count',
+                          'queue_oldest_age_ms','last_ack_uptime_ms',
+                          'state_bytes','state_limit_bytes','skipped_slots',
+                          'destination_identity_verified','last_error'):
+                self.assertEqual(actual[field], measured[field], field)
+            self.assertGreater(float(actual['router_uptime_s']),0)
+            self.assertEqual(actual['channel_state'],'configured')
+            self.assertEqual(actual['release_channel'],'beta')
+
     def test_current_channel_status_reports_mismatched_saved_origin_without_network(self):
         # Use the exact current RPC and package-shaped fixture; no credential,
         # transport, live service or host configuration is used.

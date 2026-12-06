@@ -156,6 +156,11 @@ node --import tsx "$tests/event-validate.mts" < "$out/events.json"
 # Pinned libubox built by scripts/build-test-jshn.sh (same CI prerequisite).
 : "${NICX_HOST_UBOX_PREFIX:=${NICX_TEST_STAGING:-}}"
 : "${NICX_HOST_UBOX_PREFIX:?set host libubox prefix}"
+status_sources=("$src/core.c" "$src/health.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/scope.c" "$src/governor.c" "$tests/daemon-status-test.c")
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -ffunction-sections -fdata-sections -Wl,--gc-sections -- "${status_sources[@]}" "${json_libs[@]}" -lm -o "$out/daemon-status"
+"$out/daemon-status" > "$out/daemon-status.jsonl"
+node --import tsx "$tests/daemon-status-validate.mts" < "$out/daemon-status.jsonl"
+(cd "$repo/tests/router" && NICX_NATIVE_STATUS_FIXTURE="$out/daemon-status.jsonl" NICX_TEST_STAGING="$NICX_HOST_UBOX_PREFIX" python3 -m unittest -v test_envelope.Envelope.test_current_rpc_reads_actual_native_status_serializer)
 reader_sources=("$src/spool.c" "$src/core.c" "$src/clock.c" "$src/schedule.c" "$src/event.c" "$src/log-reader.c" "$tests/log-reader-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${reader_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/reader"
 timeout 10 "$out/reader" "$out/reader"
