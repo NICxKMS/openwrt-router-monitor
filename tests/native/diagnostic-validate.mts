@@ -9,7 +9,10 @@ for(const line of readFileSync(0,'utf8').trim().split('\n')){
  for(const item of rows){
   assert.equal(item.stream,'diagnostics');
   assert.deepEqual(sanitizeCollectorDetail(item.stream,item.detail),item.detail);
-  if(raw.items&&item.detail.kind==='system'){
+  if(raw.items&&item.detail.kind==='system'&&item.detail.snapshot.status==='unavailable_or_oversize'){
+   assert.deepEqual(item.detail.snapshot,{status:'unavailable_or_oversize'});
+  }
+  if(raw.items&&item.detail.kind==='system'&&item.detail.snapshot.hardware){
    const h=item.detail.snapshot;
    assert.equal(h.hardware.irq_rows[0].counts[0],'9007199254740993');
    assert.deepEqual(h.hardware.irq_rows[0].delta,[null,null]);

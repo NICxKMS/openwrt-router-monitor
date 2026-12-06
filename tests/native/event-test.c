@@ -56,12 +56,15 @@ int main(void){
     // Escaped byte-budget overflow preserves occurrence count.
     char large[1025];memset(large,'"',1024);large[1024]=0;
     e=parse(88,5,true,large);nv_log_add(&b,&e,16000,5);
-    assert(nv_log_flush(&b,&q,1,20000)&&q.state.count==3);
-    assert(nv_spool_seal(&q,"33333333-3333-4333-8333-333333333333",60000,false,3)==NV_SPOOL_STORED);
+    // One independent critical event also exceeds its escaped wire byte
+    // budget; source count and priority survive without the unsafe text.
+    e=parse(89,3,true,large);nv_log_add(&b,&e,16001,5);
+    assert(nv_log_flush(&b,&q,1,20000)&&q.state.count==4);
+    assert(nv_spool_seal(&q,"33333333-3333-4333-8333-333333333333",60000,false,4)==NV_SPOOL_STORED);
     char body[NV_BATCH_BYTES];size_t len;
     assert(nv_spool_read_pending(&q,body,sizeof body,&len)&&fwrite(body,1,len,stdout)==len&&putchar('\n')!=EOF);
-    assert(nv_log_flush(&boundary,&q,2,60000)&&q.state.count==5);
-    assert(q.state.item[3].due==15000&&q.state.item[4].due==30000);
+    assert(nv_log_flush(&boundary,&q,2,60000)&&q.state.count==6);
+    assert(q.state.item[4].due==15000&&q.state.item[5].due==30000);
     nv_spool_close(&q);
     assert(nv_spool_open(&q,dir,"12345678-1234-4123-8123-123456789abc","11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222",false)&&nv_spool_audit(&q));
     char replay[NV_BATCH_BYTES];size_t used;

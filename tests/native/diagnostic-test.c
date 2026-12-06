@@ -81,6 +81,9 @@ int main(int argc,char **argv){
     if(argc==2&&!strcmp(argv[1],"packages"))return package_helper();
     if(argc==4&&!strcmp(argv[1],"qualcomm"))return helper(nv_diag_kind(argv[2]),argv[3]);
     if(argc==5&&!strcmp(argv[1],"hardware")){
+        // Fixture-only slow source: exercise the real diagnostic child
+        // deadline rather than forge an unavailable system observation.
+        if(!strcmp(argv[2],"/hang"))for(;;)pause();
         struct nv_hardware h={0};
         const char irq[]=" CPU0 CPU3\n 97: 9007199254740993 100 GIC ce1\n";
         assert(nv_boot_ms(&h.source_ms)&&nv_irq_parse(irq,sizeof irq-1,&h.irq));
@@ -150,7 +153,12 @@ int main(int argc,char **argv){
     assert(nv_diagnostic_start(&d,&job,6)&&busy);
     assert(!uloop_timeout_set(&d.deadline,10));
     wait_done();emit_and_receipt(4,true,true);
-    assert(completed==9&&q.state.reserved[3]==9&&!q.poisoned&&nv_spool_audit(&q));
+    job.kind=NV_DIAG_SYSTEM;d.proc="/hang";
+    assert(nv_diagnostic_start(&d,&job,7)&&busy);
+    assert(!uloop_timeout_set(&d.deadline,10));
+    wait_done();emit_and_receipt(4,true,true);
+    d.proc=path;
+    assert(completed==10&&q.state.reserved[3]==10&&!q.poisoned&&nv_spool_audit(&q));
     nv_spool_close(&q);uloop_done();assert(!unlinkat(dbg,"qm",0)&&!close(dbg)&&!unlinkat(fd,"debug",AT_REMOVEDIR));
     DIR *dir=fdopendir(sp);assert(dir);struct dirent *e;
     while((e=readdir(dir)))if(strcmp(e->d_name,".")&&strcmp(e->d_name,".."))assert(!unlinkat(dirfd(dir),e->d_name,0));
