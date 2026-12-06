@@ -1,4 +1,4 @@
-import {useEffect,useId,useRef,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {Activity,ArrowDown,ArrowUp,ArrowUpRight,Cloud,Cpu,MemoryStick,Radio,Thermometer,Wifi,History,CalendarDays} from 'lucide-react';
 import V2SessionTrends from './V2SessionTrends';
 import type {Overview} from '@nicx/shared/v2/overview';
@@ -17,20 +17,20 @@ import {Button,QueryState} from './ui/primitives';
 export type NavigateProduct=(view:ViewIntent)=>void;
 const fmt=(v:unknown,unit:string)=>typeof v==='number'&&Number.isFinite(v)?v.toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit:'—';
 export function EvidenceStatus({overview,current,go,showActions=true,compact=false}:{overview:Overview;current:boolean;go:NavigateProduct;showActions?:boolean;compact?:boolean}){
- const when=useDisplayTime(),e=healthEvidence(overview,current),evidenceId=useId();
+ const when=useDisplayTime(),e=healthEvidence(overview,current);
  const probeText=(e.internet.fresh||e.internet.text==='Reachability not established'?'':'Last report: ')+e.internet.text;
  const reportingText=(current?'':'Last report: ')+e.reporting.text;
  const maintenanceText=(current?'':'Last report: ')+e.maintenance.text;
- const probeDetail=(e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms'))+' · '+e.internet.reason;
+ const probeDetail=(e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms'))+' · '+e.internet.reason+(!e.internet.fresh&&e.internet.text!=='Reachability not established'?' · Current reachability unconfirmed':'');
  if(compact&&showActions)return <section className="ops-health-quick" aria-label="Connection and reporting health">
   <div className="ops-health-signals">
-   <button type="button" className="ops-health-cell ops-health-action" aria-label="Internet probe — Inspect probes" aria-describedby={evidenceId+'-probe'} onClick={()=>go({page:'Network',section:'internet'})}>
+   <button type="button" className="ops-health-cell ops-health-action" aria-label={'Internet probe — '+probeText+' — Inspect probes'} onClick={()=>go({page:'Network',section:'internet'})}>
     <span className="ops-health-label"><Wifi size={16} aria-hidden="true"/> Internet probe <ArrowUpRight size={14} aria-hidden="true"/></span>
-    <strong id={evidenceId+'-probe'} data-tone={e.internet.tone}>{probeText}</strong><span className="ops-health-qualifier">{e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms')}{!e.internet.fresh&&e.internet.text!=='Reachability not established'?' · Current reachability unconfirmed':''}</span>
+    <strong data-tone={e.internet.tone}>{probeText}</strong>
    </button>
-   <button type="button" className="ops-health-cell ops-health-action" aria-label="Router reporting — Check reporting" aria-describedby={evidenceId+'-reporting'} onClick={()=>go({page:'Reporting'})}>
+   <button type="button" className="ops-health-cell ops-health-action" aria-label={'Router reporting — '+reportingText+' — Check reporting'} onClick={()=>go({page:'Reporting'})}>
     <span className="ops-health-label"><Radio size={16} aria-hidden="true"/> Router reporting <ArrowUpRight size={14} aria-hidden="true"/></span>
-    <strong id={evidenceId+'-reporting'} data-tone={e.reporting.tone}>{reportingText}</strong>
+    <strong data-tone={e.reporting.tone}>{reportingText}</strong>
    </button>
    <div className="ops-health-cell"><span className="ops-health-label"><Cloud size={16} aria-hidden="true"/> Cloud maintenance</span><strong data-tone={e.maintenance.tone}>{maintenanceText}</strong></div>
   </div>
