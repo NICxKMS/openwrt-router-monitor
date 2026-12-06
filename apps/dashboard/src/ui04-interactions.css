@@ -3,21 +3,25 @@
   display: grid; place-items: center; padding: clamp(24px, 5vw, 72px);
   min-height: 100vh; min-height: 100dvh;
 }
-.ui04-auth-inner { width: min(100%, 440px); display: grid; gap: 32px; }
-.ui04-auth-brand { padding-bottom: 20px; border-bottom: 1px solid var(--border); }
+.ui04-auth-inner { width: min(100%, 440px); display: grid; gap: 24px; }
+.ui04-auth-brand { padding:0; }
 .ui04-auth-content { min-width: 0; display: grid; gap: 20px; }
 .ui04-auth .auth-intro { padding: 0 0 4px; }
-.ui04-auth h1 { font-size: clamp(27px, 3.3vw, 36px); line-height: 1.12; font-weight: 650; letter-spacing: -.035em; margin: 0 0 12px; }
+.ui04-auth h1 { font-size: clamp(1.75rem, 3.3vw, 2.25rem); line-height: 1.18; font-weight: 650; letter-spacing: -.02em; margin: 0 0 10px; }
 .ui04-auth .auth-intro p { max-width: 38ch; line-height: 1.6; }
-.ui04-auth .action-fieldset > label { display: grid; gap: 8px; }
+.ui04-auth-field { display:grid; gap:8px; min-width:0; }
 .ui04-auth .action-fieldset > .button { width: 100%; min-height: 46px; justify-content: space-between; }
 .ui04-auth .input { width: 100%; min-height: 46px; }
-.ui04-auth .password-toggle { top: 1px; right: 2px; height: 44px; width: 44px; }
+.ui04-auth .password-toggle { top: 50%; transform:translateY(-50%); inset-inline-end:2px; right:auto; height:44px; width:44px; }
+.ui04-auth .password-control .input { padding-inline-end:52px; }
+.ui04-auth .password-toggle:focus-visible { outline-offset:-3px; }
 .ui04-auth .action-status { margin: 0; }
 .ui04-auth-footer { border-top: 1px solid var(--border); padding-top: 18px; display:flex; gap: 8px; align-items:center; color: var(--muted); font-size: 13px; }
 .ui04-auth-help { max-width: 40ch; line-height: 1.5; }
 .ui04-auth-loading { display:grid; justify-items:start; gap: 12px; }
-.ui04-auth-loading > svg { color: var(--accent); }
+.ui04-auth-phase { display:flex; align-items:center; gap:8px; margin:0; }
+.ui04-auth-phase > svg { color:var(--accent); flex-shrink:0; }
+.ui04-auth code { overflow-wrap:anywhere; }
 .ui04-auth-loading h1 { margin: 0; }
 .ui04-recovery-message { display:flex; align-items:flex-start; gap:12px; line-height:1.6; }
 .ui04-recovery-message svg { flex-shrink:0; color:var(--red); margin-top:3px; }
@@ -33,7 +37,6 @@
 @media (max-width: 480px) {
   .ui04-auth.auth-wrap { padding:24px; align-items:center; }
   .ui04-auth-inner { gap:24px; }
-  .ui04-auth .auth-intro h1 { font-size:28px; }
   .ui04-action-row > .button { max-width:100%; white-space:normal; }
 }
 .ui04-environment { display:grid; gap:10px; padding:14px 16px; border:1px solid var(--border); border-radius:6px; }
@@ -94,7 +97,8 @@
 .ui04-auth .ui04-auth-footer { display:flex; flex-direction:row; justify-content:flex-start; align-items:center; gap:8px; }
 .ui04-auth .ui04-auth-footer > svg { flex-shrink:0; }
 
-.ui04-auth .input:focus-visible,.ui04-auth .password-toggle:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.ui04-auth .input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.ui04-auth .password-toggle:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
 .ui04-auth .action-status { scroll-margin-block:16px; }
 @media(max-height:600px) {
   .ui04-auth.auth-wrap { align-items:start; }
@@ -128,3 +132,6 @@
 .ui04-archive-record { min-width:0; border-block-start:1px solid var(--border); padding-block-start:12px; }
 .ui04-archive-record pre { white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; max-height:28rem; overflow:auto; }
 .analytics-archive details code { overflow-wrap:anywhere; }
+
+.ui04-diagnostic-list-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; border-block-start:1px solid var(--border); padding-block-start:12px; }
+.ui04-diagnostic-list-head h3 { margin:0; }
