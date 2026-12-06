@@ -375,6 +375,7 @@ it('uses compact absent-path rows without conflating absent, unavailable and mea
  expect(table.getByRole('rowheader',{name:'ipv4'})).toBeTruthy();
  expect(table.getByText('0',{exact:true})).toBeTruthy();
  expect(table.getByText('Test unavailable')).toBeTruthy();
+ expect(outcomes.getByText('Probe failed or incomplete: GATEWAY.')).toBeTruthy();
  expect(outcomes.getByText('ipv6')).toBeTruthy();
  expect(outcomes.getByText('dns')).toBeTruthy();
  expect(table.queryByRole('rowheader',{name:'dns'})).toBeNull();
