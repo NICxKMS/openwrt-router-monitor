@@ -61,3 +61,18 @@ it('keeps static notices out of live regions',()=>{
  expect(screen.getByText('Fixture guidance.').tagName).toBe('P');
  expect(screen.queryByRole('alert')).toBeNull();
 });
+
+it('preserves a blocking error and disables repeat retry while the hook retries',()=>{
+ const retry=vi.fn();
+ const view=render(<QueryState loading={false} error="Read unavailable" subject="router inventory" retry={retry}>Fixture result</QueryState>);
+ fireEvent.click(screen.getByRole('button',{name:'Retry this section'}));
+ view.rerender(<QueryState loading error="Read unavailable" retrying subject="router inventory" retry={retry}>Fixture result</QueryState>);
+ expect(screen.getByRole('alert').textContent).toContain('Read unavailable');
+ expect(screen.getByText('Retry in progress.')).toBeTruthy();
+ expect((screen.getByRole('button',{name:'Retrying this section…'}) as HTMLButtonElement).disabled).toBe(true);
+ expect(screen.queryByText('Fixture result')).toBeNull();
+ expect(retry).toHaveBeenCalledTimes(1);
+ view.rerender(<QueryState loading={false} subject="router inventory" retry={retry}>Fixture result</QueryState>);
+ expect(screen.queryByRole('alert')).toBeNull();
+ expect(screen.getByText('Fixture result')).toBeTruthy();
+});

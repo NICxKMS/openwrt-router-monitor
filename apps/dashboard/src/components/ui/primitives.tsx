@@ -63,13 +63,14 @@ export function Empty({
 }
 
 export function QueryState({
-  loading, error, refreshError, refreshing, retry, empty, emptyTitle, emptyMessage, children, subject = "observations",
+  loading, error, refreshError, refreshing, retrying, retry, empty, emptyTitle, emptyMessage, children, subject = "observations",
 }: {
-  loading: boolean; error?: string; refreshError?: string; refreshing?: boolean;
+  loading: boolean; error?: string; refreshError?: string; refreshing?: boolean; retrying?: boolean;
   retry?: () => void; empty?: boolean; emptyTitle?: string; emptyMessage?: string; subject?: string;
   children: ReactNode;
 }) {
-  if (loading) {
+  const problem = error || refreshError;
+  if (loading && !problem) {
     return (
       <div className="loading" role="status">
         <LoaderCircle size={18} className="pending-spin" aria-hidden="true" />
@@ -77,7 +78,6 @@ export function QueryState({
       </div>
     );
   }
-  const problem = error || refreshError;
   return (
     <>
       {problem && (
@@ -86,9 +86,10 @@ export function QueryState({
             <strong>{(error ? 'Could not load ' : 'Could not refresh ') + subject}</strong>
             <p>{problem}</p>
             {!error && <p className="small">Showing the last successful results.</p>}
+            {retrying && <p className="small">Retry in progress.</p>}
           </div>
           {retry && (
-            <Button type="button" disabled={refreshing} onClick={retry}>{refreshing ? "Retrying this section…" : "Retry this section"}</Button>
+            <Button type="button" disabled={refreshing || retrying} onClick={retry}>{refreshing || retrying ? "Retrying this section…" : "Retry this section"}</Button>
           )}
         </div>
       )}
