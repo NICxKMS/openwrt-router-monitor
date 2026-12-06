@@ -3,6 +3,14 @@ import {createHash} from 'node:crypto';
 import {test,expect,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
+// All fixture network traffic is local or explicitly fulfilled by a page route.
+// Unexpected remote HTTP requests never reach a hosted service.
+test.beforeEach(async({context,baseURL})=>{
+ const origin=new URL(baseURL!).origin;
+ await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+ await context.routeWebSocket('**/*',socket=>socket.close());
+});
+
 // Full-page evidence alone hides above-the-fold hierarchy and obscures fixed UI.
 async function captureState(page:Page,name:string){
  if(process.env.NICX_SCREENSHOTS){
@@ -59,7 +67,20 @@ for(const theme of ['dark','light'] as const){
    tokenRequests++;
    await route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({message:'Fixture sign-in refused',error_code:'invalid_credentials'})});
   });
-  await page.goto('/');
+  const documentResponse=await page.goto('/');
+  if(process.env.NICX_PROFILE==='1'){
+   const headers=documentResponse!.headers();
+   expect(headers['cache-control']).toBe('no-cache');
+   expect(headers['content-security-policy']).toContain("script-src 'self'");
+   expect(headers['content-security-policy']).toContain("font-src 'self'");
+   const manifest=JSON.parse(await readFile('apps/dashboard/dist/.vite/manifest.json','utf8'));
+   const entry=Object.values(manifest).find((value:any)=>value.isEntry) as {file:string}|undefined;
+   expect(entry).toBeDefined();
+   const asset=await page.request.head('/'+entry!.file);
+   expect(asset.headers()['cache-control']).toBe('public, max-age=31536000, immutable');
+   const themeScript=await page.request.head('/theme.js');
+   if(themeScript.ok())expect(themeScript.headers()['cache-control']).toBe('no-cache');
+  }
   await expect(page.getByLabel('Email address')).toBeVisible();
   await expect.soft(page.locator('html')).toHaveAttribute('data-theme',theme,{timeout:1500});
   await auditTheme(page,'Sign-in '+theme);
