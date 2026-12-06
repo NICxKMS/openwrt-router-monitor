@@ -271,8 +271,8 @@
 /* Compact actual route choices on narrow screens; full labels and focus targets
    remain intact. Leave the separate memory-accounting control group unchanged. */
 @media(max-width:390px){
- .monitor-shell nav.product-subnav {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
- .monitor-shell nav.product-subnav .button {width:100%;min-width:0;min-height:44px;padding:6px 8px;white-space:normal;overflow-wrap:normal;word-break:normal;line-height:1.35}
+ .monitor-shell nav.product-subnav[data-layout="four-tasks"] {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+ .monitor-shell nav.product-subnav[data-layout="four-tasks"] .button {width:100%;min-width:0;min-height:44px;padding:6px 8px;white-space:normal;overflow-wrap:normal;word-break:normal;line-height:1.35}
 }
 @media(max-width:950px){.product-session-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:800px){
@@ -397,3 +397,11 @@
  .product-log-search-table .product-log-time,.product-log-search-table .product-log-message{grid-column:1/-1}
  .product-log-search-table .product-log-time{font-size:12px;color:var(--muted)}
 }
+
+/* Static incident totals are not filter buttons. Keep complete count labels. */
+@media(max-width:600px){.ui04-incidents .product-count-strip {grid-template-columns:repeat(2,minmax(0,1fr))}.ui04-incidents .ui04-count-summary:last-child {grid-column:1/-1;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:8px}.ui04-incidents .ui04-count-summary span {overflow-wrap:normal;word-break:normal}}
+
+/* Wide exact collector matrices use their named, focusable local scroll region. */
+.monitor-table.collector-wide-matrix table {width:max-content;min-width:100%;table-layout:auto}
+.monitor-table.collector-wide-matrix th,.monitor-table.collector-wide-matrix td {min-width:5rem;white-space:nowrap;overflow-wrap:normal;word-break:normal}
+.monitor-table.collector-wide-matrix td:nth-child(2) {max-width:28rem;white-space:normal;overflow-wrap:anywhere}
