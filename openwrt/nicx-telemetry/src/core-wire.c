@@ -349,9 +349,27 @@ static bool pressure_observed(const struct nv_pressure *p,bool small,bool omit_s
     }
     return !omit_softnet&&p->core_count!=0;
 }
+static bool pressure_memory_available(const struct nv_pressure *p){
+    // A healthy softnet source cannot prove memory or PSI availability.
+    // Preserve observed zero gauges (present=true, value=0), and do not
+    // misclassify source values omitted only to fit the wire byte budget.
+    for(unsigned i=0;i<NV_PRESSURE_GAUGES;i++)if(p->gauge[i].present)return true;
+    for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present)return true;
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(p->psi[i].total.present)return true;
+    return p->zram_count!=0;
+}
 static J *pressure_memory(struct builder *b,const struct nv_pressure *p,const struct nv_pressure *old,bool compare,double dt,bool small){
-    J *m=object(b),*vm=array(b),*slab=object(b),*swap=object(b),*psi=array(b),*zram=array(b);
+    J *m=object(b);
     num(b,m,"uptime_s",true,(double)p->source_ms/1000);
+    if(!pressure_memory_available(p)){
+        // The shared missingMemory branch is mutually exclusive with the
+        // populated memory object. Null gauges never masquerade as zeros,
+        // and an unrelated healthy softnet source does not hide the reason.
+        num(b,m,"window_s",false,0);
+        str(b,m,"reason","unavailable_or_timeout");
+        return m;
+    }
+    J *vm=array(b),*slab=object(b),*swap=object(b),*psi=array(b),*zram=array(b);
     num(b,m,"window_s",compare,dt);
     if(small)str(b,m,"detail_omitted","combined_byte_budget");
     if(!small)for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present){

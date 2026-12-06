@@ -72,5 +72,14 @@ int main(void){
     assert(nv_pressure_softnet(mixed,sizeof mixed-1,&partial_bad));
     assert(partial_bad.softnet_read&&partial_bad.core_count==1&&partial_bad.invalid_rows==1&&partial_bad.core[0].counter[0].value==100);
     emit(&partial_bad,NULL,8193);
+    // A real zero is independently observed, not an unavailable reading.
+    struct nv_pressure zero_gauge={.source_ms=20000};
+    zero_gauge.gauge[0]=(struct nv_value){true,0};
+    emit(&zero_gauge,NULL,8193);
+    // A VM-only counter is a valid memory observation even when every
+    // slab/swap gauge and PSI source is unavailable.
+    struct nv_pressure vm_only={.source_ms=20000};
+    vm_only.vm[1]=(struct nv_value){true,0};
+    emit(&vm_only,NULL,8193);
     return 0;
 }
