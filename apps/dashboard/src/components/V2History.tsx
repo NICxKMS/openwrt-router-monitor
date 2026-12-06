@@ -96,6 +96,25 @@ export function stepViewport(view:Viewport,action:'in'|'out'|'left'|'right'|'res
  const start=Math.max(0,Math.min(1-width,center-width/2));
  return {start,end:start+width};
 }
+// Padding is a display-domain choice, not an alteration of observations.
+// Only known measure contracts bound a degenerate range; keep observed
+// outliers and signed quantities visible at their original coordinates.
+export function historyPlotDomain(stream:string,metric:ChartMetric,actualMin:number,actualMax:number){
+ const fixedPercent=(stream==='cpu'&&metric!=='secondary')||(stream==='memory'&&metric==='secondary');
+ if(fixedPercent)return {low:Math.min(0,actualMin),high:Math.max(100,actualMax)};
+ if(!richMetrics[stream]){
+  const low=Math.min(actualMin,0),high=Math.max(actualMax,0);
+  return {low,high:high===low?low+1:high};
+ }
+ if(actualMin!==actualMax)return {low:actualMin,high:actualMax};
+ const boundedPercent=stream==='pressure'||(stream==='wifi'||stream==='connectivity')&&metric==='secondary';
+ const nonnegative=stream==='pressure'||stream==='connectivity'||stream==='sqm'||stream==='conntrack'||stream==='wifi'&&metric==='secondary';
+ const value=actualMin;
+ return {
+  low:nonnegative&&value>=0?Math.max(0,value-1):value-1,
+  high:boundedPercent&&value>=0&&value<=100?Math.min(100,value+1):value+1
+ };
+}
 function Plot({rows,stream,range,metric,tier}:{rows:Row[];stream:string;range:{from:string;to:string};metric:ChartMetric;tier:Tier}){
  const when=useDisplayTime(),zone=useDisplayZone();
  const [viewport,setViewport]=useState(fullViewport);
@@ -117,15 +136,14 @@ function Plot({rows,stream,range,metric,tier}:{rows:Row[];stream:string;range:{f
  if(!all.length)return <p>{rows.length?rows.length+' retained records, no numeric observations for this measure.':'No retained observations in this page.'} Missing values are not zero.</p>;
  const actualMax=points.length?Math.max(...points.map(p=>p.v!)):0,actualMin=points.length?Math.min(...points.map(p=>p.v!)):0;
  const boundedPercent=(stream==='cpu'&&metric!=='secondary')||(stream==='memory'&&metric==='secondary');
- const min=boundedPercent?Math.min(0,actualMin):rich?actualMin:Math.min(actualMin,0),max=boundedPercent?Math.max(100,actualMax):rich?actualMax:Math.max(actualMax,0);
+ const {low,high}=historyPlotDomain(stream,metric,actualMin,actualMax);
  const measure=definition?.label??(stream==='cpu'?(metric==='weighted'?'Interval-weighted CPU utilization':metric==='secondary'?'One-minute load average':tier==='raw'?'Observed CPU utilization':'CPU sample mean'):stream==='memory'?(metric==='secondary'?'Used memory share':'Available memory'):stream==='traffic'?(metric==='secondary'?'Recorded upload bytes':'Recorded download bytes'):metricLabels[stream]);
- const low=rich&&min===max?min-1:min,span=rich&&min===max?2:max===min?1:max-min;
  const tickFormat=new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',...(to-from<=3*86400000?{hour:'2-digit',minute:'2-digit',...(to-from<240000?{second:'2-digit' as const}:{}),hourCycle:'h23'}:{year:'numeric'})});
  const controls=[['in','Zoom in',viewport.end-viewport.start<=1/16],['out','Zoom out',viewport.start===0&&viewport.end===1],['left','Pan earlier',viewport.start===0],['right','Pan later',viewport.end===1],['reset','Reset chart zoom',viewport.start===0&&viewport.end===1]] as const;
  return <section className="analytics-instrument stack" aria-label="Historical chart and inspection"><div className="analytics-heading"><div><h3>{measure} · {labels[tier]}</h3><p className="small muted">{unit} · reported numeric measurements only (missing values are not zero){stream==='traffic'?' · recorded volume per '+(tier==='raw'?'reported interval':'full UTC bucket')+'. Unequal durations do not establish different rates; approximate chart, exact bytes below':''}</p></div><span className="analytics-count">{points.length} / {all.length} numeric points visible</span></div>
   <details className="analytics-view-controls"><summary>Chart view controls</summary><div className="analytics-toolbar" role="group" aria-label="Chart viewport">{controls.map(([action,label,disabled])=><Button key={action} disabled={disabled} onClick={()=>{setViewport(v=>stepViewport(v,action));}}>{label}</Button>)}</div></details>
   <p className="small muted" role="status">Chart viewport: {when(from)} → {when(to)} (end exclusive). Zoom and pan change only this plot, not the loaded page, table or export.</p>
-  {points.length?<><V2PlotFrame label={'Historical '+measure+' · '+labels[tier]+' scatter chart'} summaryId="v2-chart-summary" xMin={from} xMax={to} yMin={low} yMax={low+span} xLabel={v=>tickFormat.format(v)} yUnit={unit} integer={stream==='traffic'} byteAxis={stream==='traffic'} compact={points.length<=2}>
+  {points.length?<><V2PlotFrame label={'Historical '+measure+' · '+labels[tier]+' scatter chart'} summaryId="v2-chart-summary" xMin={from} xMax={to} yMin={low} yMax={high} xLabel={v=>tickFormat.format(v)} yUnit={unit} integer={stream==='traffic'} byteAxis={stream==='traffic'} compact={points.length<=2}>
    {({x,y})=>grouped.map(group=>{
     const active=group.includes(selected),p=active?selected:group[0],color=stream==='traffic'&&metric==='secondary'?'var(--chart-secondary)':'var(--chart-primary)',px=x(Math.max(from,p.t)),py=y(p.v!);
     const bucketEnd=tier!=='raw'&&p.end?Date.parse(p.end):NaN;
@@ -268,7 +286,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   {!events&&<Button aria-pressed={compareMode} onClick={()=>{setCompareMode(v=>!v);reset();}}>{compareMode?'Browse telemetry history':'Compare firmware boots'}</Button>}
   {!events&&compareMode?<Suspense fallback={<p role="status">Loading firmware comparison…</p>}><V2FirmwareCompare key={id} id={id}/></Suspense>:<>
   <div className="monitor-filter-grid analytics-filters">
-   <label>{events?'Event stream':'Metric'} <select aria-label={events?'Event stream':'Metric'} value={stream} onChange={e=>changeStream(e.target.value)}>{(events?['logs','critical']:Object.keys(metricLabels)).map(s=><option key={s} value={s}>{metricLabels[s]??s}</option>)}</select></label>
+   <label>{events?'Event stream':'Metric'} <select aria-label={events?'Event stream':'Metric'} value={stream} onChange={e=>changeStream(e.target.value)}>{(events?['logs','critical']:Object.keys(metricLabels)).map(s=><option key={s} value={s}>{events?(s==='logs'?'Logs':'Critical events'):metricLabels[s]??s}</option>)}</select></label>
    {!events&&chartStreams.has(stream)&&<label>Resolution <select aria-label="Resolution" value={rangeMode==='custom'?draftChoice:choice} onChange={e=>changeResolution(e.target.value as ResolutionChoice)}><option value="auto">Automatic (retention-aware)</option>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
    {!events&&(['cpu','memory','traffic'].includes(stream)||!!richMetrics[stream]&&tier!=='raw')&&<label>Chart metric <select value={chartMetric} onChange={e=>setChartMetric(e.target.value as ChartMetric)}>
     <option value="primary">{richMetrics[stream]?.primary.label??(stream==='cpu'?(tier==='raw'?'CPU utilization':'CPU sample mean'):stream==='memory'?'Available memory':'Download bytes')}</option>

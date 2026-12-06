@@ -80,3 +80,20 @@ it('draws an hourly summary as a bucket interval rather than a connected raw tra
  expect(segment.getAttribute('y1')).toBe(segment.getAttribute('y2'));
  expect(screen.getByText(/Horizontal segments show full bucket boundaries/)).toBeTruthy();
 });
+
+it('plots reported zero channel occupancy without negative ticks and does not invent missing measurements',async()=>{
+ const base={revision:'10',retention_epoch:'2',has_more:false,reset_required:false};
+ const at={bucket:'2026-12-01T09:00:00Z',bucket_end:'2026-12-01T10:00:00Z'};
+ const request={page:'History' as const,stream:'wifi',tier:'hour' as const,chartMetric:'secondary' as const,range:{from:'2026-12-01T09:00:00Z',to:'2026-12-01T11:00:00Z'}};
+ rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:{...base,rows:[{...at,mean:-70,secondary_mean:0}]},error:null})}));
+ const view=render(<V2History id="fixture-device" initial={request}/>);
+ const plot=await screen.findByRole('img',{name:/Historical Highest reported channel busy interval/});
+ const ticks=[...plot.querySelectorAll('g > text.monitor-axis-label')].map(e=>Number(e.textContent));
+ expect(ticks).toContain(0);expect(ticks.every(v=>v>=0)).toBe(true);
+ expect(within(screen.getByRole('region',{name:'Selected chart observation'})).getByText('0 %')).toBeTruthy();
+ view.unmount();
+ rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:{...base,rows:[{...at,mean:-70,secondary_mean:null}]},error:null})}));
+ render(<V2History id="fixture-device" initial={request}/>);
+ await screen.findByText(/no numeric observations for this measure/);
+ expect(screen.queryByRole('img',{name:/Historical Highest reported channel busy interval/})).toBeNull();
+});
