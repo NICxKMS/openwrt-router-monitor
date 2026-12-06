@@ -711,7 +711,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByLabel('History period').selectOption('window');
  await page.getByLabel('Resolution',{exact:true}).selectOption('raw');
  await page.getByLabel('Metric',{exact:true}).selectOption('traffic');
- await expect(page.getByText('Rx 18446744073709551615 B · Tx 0 B',{exact:true})).toBeVisible();
+ const trafficTable=page.getByRole('table',{name:'Retained observations in this page'});
+ await expect(trafficTable.getByText('Download 18446744073709551615 B',{exact:true})).toBeVisible();
+ await expect(trafficTable.getByText('Upload 0 B',{exact:true})).toBeVisible();
  await expect(page.getByRole('img',{name:'Historical Recorded download bytes · Full resolution scatter chart'})).toHaveAccessibleDescription(/Exact recorded range 18446744073709551615 to 18446744073709551615 B/);
  const beforeUpload=historyReads;
  await page.getByLabel('Chart metric').selectOption('secondary');
@@ -1017,7 +1019,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(packageView.getByText('2 reported of 3 installed packages.')).toBeVisible();
  await expect(packageView.getByText('1:1.37.0-r2',{exact:true})).toBeVisible();
  expect(packageResultReads).toBe(1);
- await packageView.getByLabel('Search installed packages').fill('busybox');
+ await packageView.getByLabel('Search reported names or versions').fill('busybox');
  await expect(packageView.getByText('apk-tools',{exact:true})).toHaveCount(0);
  await expect(packageView.getByText('1 of 2 reported rows match.',{exact:false})).toBeVisible();
  const packageDownload=page.waitForEvent('download');
