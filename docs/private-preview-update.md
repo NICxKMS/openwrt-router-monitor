@@ -1,5 +1,11 @@
 # Ordinary private Preview updates
 
+**Current preparation:** `v2.1.0-alpha.1` is a local-test candidate, not an
+installable update. The supported installed-pair update and rollback are not
+yet qualified. See [Local-only minor-version rehearsal](#local-only-minor-version-rehearsal)
+below. The earlier 2.0-series procedures are scope-specific and do not apply
+to the proposed 2.1 update.
+
 Router firmware and monitor APKs are independently versioned. A firmware
 sysupgrade may leave monitoring temporarily uninstalled. Prepare the next
 private Alpha update before requiring fresh router telemetry. This is not
@@ -12,7 +18,7 @@ the selected source, trust anchor, reviewed schema/catalog and Preview
 configuration, then rehearses the web build and isolated no-bundle
 Preview dry-run with a synthetic browser key. It never accesses hosted
 secrets, publishes Alpha artifacts, signs packages or deploys.
-The proposed next identity is v2.0.0-alpha.2 / 2.0.0_alpha2-r1.
+For the earlier 2.0-series preparation, the reference identity is v2.0.0-alpha.2 / 2.0.0_alpha2-r1.
 The separate update version gate accepts later V2.0 Alpha updates without
 changing official publication or first-cutover policy. The dispatch UI
 requires the workflow on the default branch and must select beta-integration/v2
