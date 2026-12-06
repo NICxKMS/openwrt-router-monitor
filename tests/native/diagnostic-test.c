@@ -33,6 +33,12 @@ static void emit_and_receipt(unsigned num,bool unavailable,bool accept){
     assert(nv_spool_seal(&q,batch,now,false,128)==NV_SPOOL_STORED);
     char body[NV_BATCH_BYTES+1];size_t n;assert(nv_spool_read_pending(&q,body,sizeof body,&n));body[n]=0;
     assert(strstr(body,job.id)&&strstr(body,unavailable?"unavailable_or_oversize":job.kind==NV_DIAG_SYSTEM?"irq_rows":"observed"));
+    if(job.kind==NV_DIAG_SYSTEM&&!unavailable){
+        assert(strstr(body,"\"conntrack_events\"")&&strstr(body,"8589934590")&&
+            strstr(body,"\"cpu_softirq\"")&&strstr(body,"9007199254740994")&&
+            strstr(body,"\"cpu_frequency\"")&&strstr(body,"1800000")&&
+            strstr(body,"\"steering\""));
+    }
     if(job.kind==NV_DIAG_EDMA&&!unavailable){
         assert(strstr(body,"\"kind\":\"edma\"")&&strstr(body,"9007199254740993")&&strstr(body,"tso_max_seg_exceed"));
     }
@@ -78,6 +84,19 @@ int main(int argc,char **argv){
         struct nv_hardware h={0};
         const char irq[]=" CPU0 CPU3\n 97: 9007199254740993 100 GIC ce1\n";
         assert(nv_boot_ms(&h.source_ms)&&nv_irq_parse(irq,sizeof irq-1,&h.irq));
+        const char conntrack[]="entries insert_failed drop invalid\n00000000 ffffffff 00000001 00000002\n00000000 ffffffff 00000003 00000004\n";
+        const char soft[]=" CPU0 CPU3\nHI: 0 0\nTIMER: 2 3\nNET_TX: 0 1\nNET_RX: 9007199254740993 1\nBLOCK: 0 0\nIRQ_POLL: 0 0\nTASKLET: 4 5\nSCHED: 6 7\nHRTIMER: 8 9\nRCU: 10 11\n";
+        assert(nv_ct_events_parse(conntrack,sizeof conntrack-1,&h.ct)&&h.ct.complete);
+        assert(nv_softirq_parse(soft,sizeof soft-1,h.softirq));
+        h.steering_ok=true;h.steering_seen=2;h.steering_count=2;
+        h.steering[0]=(struct nv_steer_row){.name="eth0",.queue="rx-0",.mask="f"};
+        h.steering[1]=(struct nv_steer_row){.name="eth0",.queue="tx-0",.mask="3",.tx=true};
+        memcpy(h.irq.row[0].affinity,"0-3",4);
+        memcpy(h.irq.row[0].effective,"0",2);
+        h.freq_count=1;h.freq[0].id=0;
+        h.freq[0].value[0]=(struct nv_value){true,1800000};
+        h.freq[0].value[1]=(struct nv_value){true,400000};
+        h.freq[0].value[2]=(struct nv_value){true,2000000};
         assert(fwrite(&h,1,sizeof h,stdout)==sizeof h);return 0;
     }
     assert(argc==2);

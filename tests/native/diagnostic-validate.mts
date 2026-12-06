@@ -9,6 +9,19 @@ for(const line of readFileSync(0,'utf8').trim().split('\n')){
  for(const item of rows){
   assert.equal(item.stream,'diagnostics');
   assert.deepEqual(sanitizeCollectorDetail(item.stream,item.detail),item.detail);
+  if(raw.items&&item.detail.kind==='system'){
+   const h=item.detail.snapshot;
+   assert.equal(h.hardware.irq_rows[0].counts[0],'9007199254740993');
+   assert.deepEqual(h.hardware.irq_rows[0].delta,[null,null]);
+   assert.equal(h.hardware.irq_window_s,null);
+   assert.equal(h.conntrack_events.counters.insert_failed,'8589934590');
+   assert.equal(h.cpu_softirq.NET_RX,'9007199254740994');
+   assert.deepEqual(h.cpu_frequency[0],{policy:'policy0',scaling_cur_freq:1800000,scaling_min_freq:400000,scaling_max_freq:2000000});
+   for(const key of ['HI','TIMER','NET_TX','NET_RX','BLOCK','IRQ_POLL','TASKLET','SCHED','HRTIMER','RCU'])assert.equal(typeof h.cpu_softirq[key],'string');
+   assert.equal(h.cpu_softirq.HI,'0');
+   assert.equal(h.steering.queues[0].rps_cpus,'f');
+   assert.equal(h.steering.queues[1].xps_cpus,'3');
+  }
   if(raw.items&&item.detail.kind==='edma'&&item.detail.snapshot.status==='unavailable_or_oversize'){
    assert.deepEqual(item.detail.snapshot,{status:'unavailable_or_oversize'});
   }
