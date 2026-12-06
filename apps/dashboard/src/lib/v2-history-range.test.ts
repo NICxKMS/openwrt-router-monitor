@@ -31,6 +31,22 @@ describe('bounded UTC history ranges',()=>{
   expect(alignedHistoryRange(relativeHistoryRange(2161,now),'hour')).toBeNull();
   expect(alignedHistoryRange(span('2014-01-01','2026-01-01'),'year')).toBeNull();
  });
+ it('chooses the finest truly retained SQL tier across leap-year UTC calendar cutoffs',()=>{
+  // PostgreSQL tier_cutoff subtracts 2/5 calendar years, not 730/1826
+  // constant days. 2020 includes Feb 29, making the difference observable.
+  const now=new Date('2020-03-20T12:00:00.000Z');
+  const weekly=span('2018-03-21T00:00:00.000Z','2018-03-21T01:00:00.000Z');
+  const monthly=span('2015-03-21T00:00:00.000Z','2015-03-21T01:00:00.000Z');
+  expect(resolveHistoryRange(weekly,'auto',now,true)?.tier).toBe('week');
+  expect(resolveHistoryRange(monthly,'auto',now,true)?.tier).toBe('month');
+  // SQL rounds retention to whole UTC buckets: the bucket that contains
+  // the cutoff is retained until its exclusive end, not discarded early.
+  expect(resolveHistoryRange(span('2018-03-19T00:00:00.000Z','2018-03-19T01:00:00.000Z'),'auto',now,true)?.tier).toBe('week');
+  expect(resolveHistoryRange(span('2015-03-01T00:00:00.000Z','2015-03-01T01:00:00.000Z'),'auto',now,true)?.tier).toBe('month');
+  // Once outside the first retained bucket, auto must choose a coarser tier.
+  expect(resolveHistoryRange(span('2018-03-18T00:00:00.000Z','2018-03-18T01:00:00.000Z'),'auto',now,true)?.tier).toBe('month');
+  expect(resolveHistoryRange(span('2015-02-28T00:00:00.000Z','2015-02-28T01:00:00.000Z'),'auto',now,true)?.tier).toBe('year');
+ });
  it('marks only sufficiently old windows as manual snapshots',()=>{
   expect(pastHistorySnapshot(span('2026-11-20','2026-11-23T12:34:56Z'),+now)).toBe(true);
   expect(pastHistorySnapshot(span('2026-11-20','2026-11-23T12:34:57Z'),+now)).toBe(false);

@@ -33,6 +33,25 @@ it('keeps draft resolution and dates local until apply and refreshes the applied
  expect(first.p_from).toBeDefined();
 });
 
+it('loads genuinely retained weekly/monthly source buckets instead of coarse leap-year fallback',async()=>{
+ vi.useFakeTimers({toFake:['Date']});
+ vi.setSystemTime(new Date('2020-03-20T12:00:00.000Z'));
+ try{
+  rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:{revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows:[]},error:null})}));
+  for(const [from,to,resolution,alignedFrom,alignedTo] of [
+   ['2018-03-21T00:00:00.000Z','2018-03-21T01:00:00.000Z','week','2018-03-19T00:00:00.000Z','2018-03-26T00:00:00.000Z'],
+   ['2015-03-01T00:00:00.000Z','2015-03-01T01:00:00.000Z','month','2015-03-01T00:00:00.000Z','2015-04-01T00:00:00.000Z'],
+  ] as const){
+   const view=render(<V2History id="fixture-device" initial={{page:'History',stream:'cpu',tier:'auto',range:{from,to}}}/>);
+   await waitFor(()=>expect(rpc.mock.calls.at(-1)?.[0]).toBe('rollup_history'));
+   const args=rpc.mock.calls.at(-1)![1];
+   expect(args).toMatchObject({p_resolution:resolution,p_from:alignedFrom,p_to:alignedTo});
+   expect(await screen.findByText('No retained observations in this range.')).toBeTruthy();
+   view.unmount();
+  }
+ }finally{vi.useRealTimers();}
+});
+
 it('keeps same-time rows independently inspectable with a full-width detail region and focus return',async()=>{
  const at='2026-12-01T09:15:00Z';
  const rows=['1','2'].map(producer_key=>({producer_key,seq:1,effective_at:at,status:1,values:{cpu_pct:35}}));
