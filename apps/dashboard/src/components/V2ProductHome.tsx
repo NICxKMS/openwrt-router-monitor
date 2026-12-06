@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useId,useState} from 'react';
 import {Activity,ArrowDown,ArrowUp,ArrowUpRight,Cloud,Cpu,MemoryStick,Radio,Thermometer,Wifi,History,CalendarDays} from 'lucide-react';
 import V2SessionTrends from './V2SessionTrends';
 import type {Overview} from '@nicx/shared/v2/overview';
@@ -17,16 +17,22 @@ import {Button,QueryState} from './ui/primitives';
 export type NavigateProduct=(view:ViewIntent)=>void;
 const fmt=(v:unknown,unit:string)=>typeof v==='number'&&Number.isFinite(v)?v.toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit:'—';
 export function EvidenceStatus({overview,current,go,showActions=true,compact=false}:{overview:Overview;current:boolean;go:NavigateProduct;showActions?:boolean;compact?:boolean}){
- const when=useDisplayTime(),e=healthEvidence(overview,current);
+ const when=useDisplayTime(),e=healthEvidence(overview,current),evidenceId=useId();
  const probeText=(e.internet.fresh?'':'Last report: ')+e.internet.text;
  const reportingText=(current?'':'Last report: ')+e.reporting.text;
  const maintenanceText=(current?'':'Last report: ')+e.maintenance.text;
  const probeDetail=(e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms'))+' · '+e.internet.reason;
  if(compact&&showActions)return <section className="ops-health-quick" aria-label="Connection and reporting health">
   <div className="ops-health-signals">
-   <div className="ops-health-cell"><h3><Wifi size={16} aria-hidden="true"/> Internet probe</h3><strong data-tone={e.internet.tone}>{probeText}</strong><p>{e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms')}</p><Button variant="ghost" onClick={()=>go({page:'Network',section:'internet'})}>Inspect probes <ArrowUpRight size={14} aria-hidden="true"/></Button></div>
-   <div className="ops-health-cell"><h3><Radio size={16} aria-hidden="true"/> Router reporting</h3><strong data-tone={e.reporting.tone}>{reportingText}</strong><p>Last upload: {when(overview.live?.last_active_receipt_at)}</p><Button variant="ghost" onClick={()=>go({page:'Reporting'})}>Check reporting <ArrowUpRight size={14} aria-hidden="true"/></Button></div>
-   <div className="ops-health-cell"><h3><Cloud size={16} aria-hidden="true"/> Cloud maintenance</h3><strong data-tone={e.maintenance.tone}>{maintenanceText}</strong><p>Last completion: {when(overview.maintenance.last_run_at)}</p></div>
+   <button type="button" className="ops-health-cell ops-health-action" aria-label="Internet probe — Inspect probes" aria-describedby={evidenceId+'-probe'} onClick={()=>go({page:'Network',section:'internet'})}>
+    <span className="ops-health-label"><Wifi size={16} aria-hidden="true"/> Internet probe <ArrowUpRight size={14} aria-hidden="true"/></span>
+    <strong id={evidenceId+'-probe'} data-tone={e.internet.tone}>{probeText}</strong><span className="ops-health-qualifier">{e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms')}{!e.internet.fresh?' · Current reachability unconfirmed':''}</span>
+   </button>
+   <button type="button" className="ops-health-cell ops-health-action" aria-label="Router reporting — Check reporting" aria-describedby={evidenceId+'-reporting'} onClick={()=>go({page:'Reporting'})}>
+    <span className="ops-health-label"><Radio size={16} aria-hidden="true"/> Router reporting <ArrowUpRight size={14} aria-hidden="true"/></span>
+    <strong id={evidenceId+'-reporting'} data-tone={e.reporting.tone}>{reportingText}</strong>
+   </button>
+   <div className="ops-health-cell"><span className="ops-health-label"><Cloud size={16} aria-hidden="true"/> Cloud maintenance</span><strong data-tone={e.maintenance.tone}>{maintenanceText}</strong></div>
   </div>
   <details className="ops-health-disclosure">
    <summary>Health evidence</summary>
@@ -62,7 +68,7 @@ export function VitalSummary({overview,area='all',current,go}:{overview:Overview
    </div>
    <strong>{m.value}</strong>{"rawBytes" in m&&m.rawBytes!=null&&duration!==null&&<span className="small muted ops-exact-rate">{m.rawBytes} B over {duration} s (exact interval)</span>}
    {"gauge" in m&&m.gauge!=null&&<progress className="product-vital-meter" data-confirmed={normal||undefined} max={100} value={m.gauge} aria-label={m.name==="Available RAM"?"Available share of managed RAM":"CPU utilization"}/>}
-   <span className="small muted">{m.hint}</span>
+   {!("rawBytes" in m&&m.rawBytes!=null&&duration!==null)&&<span className="small muted">{m.hint}</span>}
    <span className="small muted product-vital-provenance" data-current={normal||undefined}>{normal?'Reported '+(state.ageMs===null?'at unknown time':state.ageMs<60000?Math.floor(state.ageMs/1000)+'s before snapshot':Math.floor(state.ageMs/60000)+'m before snapshot'):state.quality+' · '+(state.policy==='disabled'?'Disabled by reported policy':state.freshness)+(current?'':' · retained read')}</span>
   </div>;
  };

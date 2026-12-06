@@ -1,7 +1,7 @@
 /* UI-02: operator layout. Theme and primitives belong to the shared design system. */
 .v2-workspace.monitor-shell { --ops-gap: var(--space-4, 16px); }
 .v2-workspace .monitor-page-title {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-block:0 8px;border-bottom:1px solid var(--border)}
-.v2-workspace .monitor-page-title h2 {margin:0;line-height:1.15}
+.v2-workspace .monitor-page-title h1 {margin:0;line-height:1.15}
 .v2-workspace .ops-refresh-state {font-size:13px;color:var(--muted);border-inline-start:2px solid var(--accent);padding-inline-start:8px}
 .v2-workspace .ops-refresh-state[data-paused=true] {border-color:var(--amber)}
 .v2-workspace .monitor-header > [role=group] .button {border-color:transparent;background:transparent;box-shadow:none}
@@ -48,14 +48,14 @@
 .v2-workspace .ops-history-billing > * {min-width:0}
 .v2-workspace .product-event {grid-template-columns:minmax(0,1fr) minmax(0,auto);align-items:baseline;gap:8px 16px;padding:9px 0}
 .v2-workspace .product-event > span {font-size:13px;color:var(--muted);overflow-wrap:anywhere}
-.v2-workspace .product-event[data-open=true] > span {color:var(--amber)}
+
 .v2-workspace .product-domain-list {gap:0;border:1px solid var(--border);border-radius:6px;background:var(--surface);min-width:0}
 .v2-workspace .product-domain-row {border:0;border-radius:0;background:transparent;gap:8px;padding:12px 16px}
 .v2-workspace .product-domain-row + .product-domain-row {border-top:1px solid var(--border)}
 .v2-workspace .product-domain-row[data-expanded=true] {background:var(--surface-2)}
 .v2-workspace .product-domain-heading h3 {font-size:16px}
 .v2-workspace .product-domain-heading p {margin-block:4px 0}
-.v2-workspace .ops-domain-actions {display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;flex-shrink:0;max-width:50%}
+.v2-workspace .ops-domain-actions {display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;min-width:0;max-width:100%}
 .v2-workspace .ops-domain-actions .button {margin:0;max-width:100%;white-space:normal}
 .v2-workspace .ops-domain-actions .button.ghost {text-decoration:underline;text-underline-offset:3px}
 .v2-workspace .monitor-explorer {margin-block:0}
@@ -156,8 +156,13 @@
 .v2-workspace .ops-health-signals {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 .v2-workspace .ops-health-cell {display:grid;align-content:start;gap:4px;min-width:0;padding:12px;overflow-wrap:anywhere}
 .v2-workspace .ops-health-cell + .ops-health-cell {border-inline-start:1px solid var(--border)}
-.v2-workspace .ops-health-cell h3 {display:flex;gap:6px;align-items:center;font-size:.875rem;margin:0;line-height:1.35}
-.v2-workspace .ops-health-cell h3 svg {flex:none}
+.v2-workspace .ops-health-label {display:flex;gap:6px;align-items:center;font-size:.875rem;margin:0;line-height:1.35;text-align:start}
+.v2-workspace .ops-health-label svg {flex:none}
+.v2-workspace .ops-health-action {border:0;border-radius:0;background:transparent;color:var(--text);text-align:start;font:inherit;cursor:pointer;min-height:44px;width:100%}
+.v2-workspace .ops-health-action:hover {background:var(--surface-2)}
+.v2-workspace .ops-health-action:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.v2-workspace .ops-health-label svg:last-child:not(:first-child){margin-inline-start:auto}
+.v2-workspace .ops-health-qualifier {font-size:.875rem;color:var(--muted);line-height:1.35}
 .v2-workspace .ops-health-cell strong {font-size:1rem;line-height:1.35}
 .v2-workspace .ops-health-cell strong[data-tone=good] {color:var(--green)}
 .v2-workspace .ops-health-cell strong[data-tone=attention] {color:var(--amber)}
@@ -175,9 +180,10 @@
 .v2-workspace .ops-measurement-note {margin:4px 0 0;padding:0 6px;line-height:1.35}
 @media(max-width:800px){
  .v2-workspace .ops-health-signals {grid-template-columns:minmax(0,1fr)}
- .v2-workspace .ops-health-cell {grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 12px;padding:8px 10px}
+ .v2-workspace .ops-health-cell {grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:3px 10px;padding:8px 10px;align-items:center;min-height:44px}
  .v2-workspace .ops-health-cell + .ops-health-cell {border-inline-start:0;border-block-start:1px solid var(--border)}
- .v2-workspace .ops-health-cell h3 {align-self:start}
+ .v2-workspace .ops-health-label {align-self:start}
+ .v2-workspace .ops-health-qualifier {grid-column:1/-1}
  .v2-workspace .ops-health-cell p {grid-column:1/-1}
  .v2-workspace .ops-health-cell .button {grid-column:1/-1;min-height:44px}
  .v2-workspace .product-vitals[data-area=all] {padding:8px 12px;gap:4px}
@@ -207,3 +213,34 @@
 }
 
 @media (pointer:coarse){.v2-workspace .ops-health-cell .button{min-height:44px}}
+
+/* Single responsive Relay shell; native secondary disclosure uses the same route controls. */
+.v2-workspace.monitor-shell[data-product="true"] .monitor-page-title h1 {font:inherit;font-size:clamp(1.5rem,2.5vw,2rem);font-weight:700;line-height:1.15;margin:0}
+.v2-workspace .ops-secondary-nav {min-width:0}
+.v2-workspace .ops-secondary-nav > summary {display:none}
+.v2-workspace .ops-zone-summary {margin:0;padding:8px;font-size:.875rem;overflow-wrap:anywhere}
+.v2-workspace .ops-preferences>summary::after {content:"▾";font-size:.875rem}
+.v2-workspace .ops-preferences[open]>summary::after {content:"▴"}
+.v2-workspace .ops-preferences-panel {max-height:calc(100dvh - 96px);overflow:auto}
+.v2-workspace .product-vital[data-direction=rx] strong {color:var(--chart-primary)}
+.v2-workspace .product-vital[data-direction=tx] strong {color:var(--chart-secondary)}
+.v2-workspace .ops-client-evidence:not(:empty) {border-inline-start:0;padding-inline:0;background:transparent}
+@media(max-width:800px){
+ .v2-workspace.monitor-shell[data-product="true"] .monitor-nav {display:flex;flex-direction:column;gap:0;padding-block-end:4px}
+ .v2-workspace.monitor-shell[data-product="true"] .monitor-nav-group {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+ .v2-workspace.monitor-shell[data-product="true"] .monitor-nav .button {font-size:.875rem;min-height:44px;padding:4px;line-height:1.2;gap:3px;white-space:normal}
+ .v2-workspace .ops-secondary-nav > summary {display:list-item;cursor:pointer;min-height:44px;padding:10px 6px;font-size:.875rem}
+ .v2-workspace .ops-secondary-nav[open] > .monitor-nav-group {padding-block-end:4px}
+ .v2-workspace .ops-health-action .ops-health-label svg:last-child:not(:first-child){margin-inline-start:0}
+ .v2-workspace .ops-health-cell strong{font-size:.9375rem}
+ .v2-workspace .ops-preferences-panel {max-height:none}
+ .v2-workspace .ops-preferences>summary {font-size:.875rem}
+ .v2-workspace.monitor-shell[data-product="true"] .monitor-header>[role=group]>.button {font-size:.875rem}
+}
+@media(max-width:360px){
+ .v2-workspace.monitor-shell[data-product="true"] .monitor-nav .button {font-size:.8125rem}
+ .v2-workspace .ops-health-cell {grid-template-columns:minmax(0,1fr) minmax(0,1.5fr)}
+}
+@media(pointer:coarse){
+ .v2-workspace .ops-health-action,.v2-workspace .ops-metric-band > header .button,.v2-workspace .product-vital-head .product-icon-link{min-height:44px}
+}
