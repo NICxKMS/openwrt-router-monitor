@@ -165,6 +165,22 @@ it('does not treat a different returned job identity as confirmation',async()=>{
  expect(screen.getByRole('button',{name:'Retry same request'})).toBeTruthy();
 });
 
+it('distinguishes PPE queue/buffer state gauges from cumulative hardware counters in display and export',async()=>{
+ const sourceUnknown={status:'unavailable',rows:[]};
+ const sources:Record<string,unknown>=Object.fromEntries(['bm','parse','port_rx','vlan_rx','l2_forward','cpu_code','vlan_tx','port_tx','qm'].map(k=>[k,sourceUnknown]));
+ sources.bm={status:'observed_sparse',total_rows:1,rows:[{scope:'buffer',index:0,counters:{used:'5',react:'1'}}]};
+ sources.qm={status:'observed_sparse',total_rows:1,rows:[{scope:'queue',index:0,counters:{tx:'0',pending:'7',drops:'2'}}]};
+ const snapshot={started_uptime_s:10,finished_uptime_s:11,sources};
+ vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[{...completed,kind:'ppe'}]}:{result:{kind:'ppe',request_id:id,snapshot}});
+ render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'Inspect retained result'}));
+ await screen.findByText(/Mixed hardware counters and bounded queue/);
+ expect(screen.getByRole('table',{name:'qm reported counters'}).textContent).toContain('pending7');
+ expect(screen.getByRole('table',{name:'bm reported counters'}).textContent).toContain('used5');
+ fireEvent.click(screen.getByRole('button',{name:'Export selected snapshot JSON'}));
+ expect(downloadV2Export).toHaveBeenCalledWith(expect.objectContaining({kind:'diagnostic-ppe',metadata:expect.objectContaining({measurement_semantics:expect.stringContaining('queue/buffer state gauges')})}),[{kind:'ppe',request_id:id,snapshot}],'json');
+ expect((vi.mocked(downloadV2Export).mock.calls[0][0].metadata)).not.toHaveProperty('counter_semantics');
+});
 it('groups exact counter rows by the validated source tuple without merging their values',async()=>{
  const snapshot={started_uptime_s:10,finished_uptime_s:11,sources:{
   rx_ring_stats:{status:'observed_partial',total_rows:2,rows:[{scope:'rxfill',index:0,counters:{alloc_failed:'18446744073709551615',page_alloc_failed:'0'}},{scope:'rxfill',index:1,counters:{alloc_failed:'2'}}]},
