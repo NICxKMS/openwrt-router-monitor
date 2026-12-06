@@ -2,7 +2,7 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen,within,waitFor} from '@testing-library/react';
 import {overviewSchema} from '@nicx/shared/v2/overview';
-import V2ProductHome,{EvidenceStatus} from './V2ProductHome';
+import V2ProductHome,{EvidenceStatus,VitalSummary} from './V2ProductHome';
 const mock=vi.hoisted(()=>({read:vi.fn()}));
 vi.mock('../lib/client',()=>{
  const chain={select:()=>chain,eq:()=>chain,order:()=>chain,limit:()=>chain,abortSignal:()=>mock.read()};
@@ -56,4 +56,33 @@ it('keeps incident load deliberate, restores a stable focus target, and opens th
  expect(screen.getByText(/Incident billing period and policy not supplied/)).toBeTruthy();
  fireEvent.click(screen.getByRole('button',{name:'Inspect incident'}));
  expect(onInspectIncident).toHaveBeenCalledWith(incident);
+});
+
+it('exposes complete exact measured byte tokens and duration in bounded named regions',()=>{
+ const o=fixture();
+ o.live!.summary.traffic={revision:'1',producer_key:'1',source_ms:61000,interval_start_ms:1000,effective_at:at,status:1,clock_quality:2,values:{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'}};
+ render(<VitalSummary overview={o} area="network" current go={vi.fn()}/>);
+ const rx=screen.getByRole('region',{name:'Download exact interval bytes'});
+ const tx=screen.getByRole('region',{name:'Upload exact interval bytes'});
+ expect(rx.tabIndex).toBe(0);
+ expect(rx.textContent).toBe('18446744073709551615 B');
+ expect(tx.textContent).toBe('0 B');
+ expect(rx.querySelector('.ops-exact-byte-token')?.textContent).toBe('18446744073709551615 B');
+ expect(screen.getAllByText('Over 60 s (exact interval)')).toHaveLength(2);
+});
+
+it('does not round unequal small managed-memory values to the same apparent amount',()=>{
+ const o=fixture();
+ function memory(available:number,total:number){
+  o.live!.summary.memory={revision:'1',producer_key:'1',source_ms:61000,effective_at:at,status:1,clock_quality:2,values:{mem_available_kb:available,mem_total_kb:total}};
+  return <VitalSummary overview={o} area="system" current go={vi.fn()}/>;
+ }
+ const {rerender}=render(memory(99,100));
+ expect(screen.getByText('99 KiB')).toBeTruthy();
+ expect(screen.getByText('of 100 KiB Linux-managed')).toBeTruthy();
+ expect((screen.getByRole('progressbar',{name:'Available share of managed RAM'}) as HTMLProgressElement).value).toBe(99);
+ rerender(memory(100,100));expect(screen.getByText('100 KiB',{exact:true})).toBeTruthy();
+ rerender(memory(0,100));expect(screen.getByText('0 KiB')).toBeTruthy();
+ rerender(memory(144192,444272));expect(screen.getByText('140.81 MiB')).toBeTruthy();
+ rerender(memory(101,100));expect(screen.getByText('Managed memory unavailable')).toBeTruthy();
 });

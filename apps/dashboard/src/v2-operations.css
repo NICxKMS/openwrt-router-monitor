@@ -230,7 +230,9 @@
  .v2-workspace .ops-service-counts > div + div {border-inline-start:0;border-top:1px solid var(--border)}
 }
 
-.v2-workspace .ops-exact-rate {overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.v2-workspace .ops-exact-rate {display:flex;flex-wrap:wrap;gap:2px 4px;min-width:0;max-width:100%;font-variant-numeric:tabular-nums}
+.v2-workspace .ops-exact-byte-scroll {display:block;min-width:0;max-width:100%;overflow-x:auto;white-space:nowrap;overflow-wrap:normal;word-break:normal}
+.v2-workspace .ops-exact-byte-token {white-space:nowrap;overflow-wrap:normal;word-break:normal}
 
 
 
