@@ -135,3 +135,6 @@
 
 .ui04-diagnostic-list-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; border-block-start:1px solid var(--border); padding-block-start:12px; }
 .ui04-diagnostic-list-head h3 { margin:0; }
+
+.ui04-export-preparation { display:grid; gap:8px; border-block-start:1px solid var(--border); padding-block-start:12px; }
+.ui04-export-preparation h4,.ui04-export-preparation p { margin:0; }

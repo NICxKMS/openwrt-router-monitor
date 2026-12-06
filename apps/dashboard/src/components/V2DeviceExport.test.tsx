@@ -18,27 +18,29 @@ describe('retained export UI',()=>{
   mocks.read.mockImplementation(async a=>response(a));
   const {onLock}=setup();
   expect(mocks.rpc).not.toHaveBeenCalled();
-  fireEvent.click(btn('Start retained data export'));
+  fireEvent.click(btn('Download first export part'));
   await screen.findByText(/verify that your browser saved it/);
   expect(mocks.rpc).toHaveBeenCalledTimes(exportSections.length);
   expect(blob).toHaveBeenCalledTimes(1);expect(click).toHaveBeenCalledTimes(1);
   expect(onLock.mock.calls).toEqual([[true],[false]]);
   expect(screen.getByText(/verify that your browser saved it/)).toBeTruthy();
+  expect(screen.queryByRole('button',{name:'Download next export part'})).toBeNull();
+  expect(screen.getByRole('heading',{name:'Verify your files'})).toBeTruthy();
  });
  it('cancels a held read and releases the lock without downloading',async()=>{
   let signal:AbortSignal|undefined;
   mocks.read.mockImplementation(async (_a,s:AbortSignal)=>{signal=s;return new Promise((_resolve,reject)=>s.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true}));});
   const {onLock}=setup();
-  fireEvent.click(btn('Start retained data export'));
+  fireEvent.click(btn('Download first export part'));
   await waitFor(()=>expect(signal).toBeDefined());
-  fireEvent.click(btn('Cancel export'));
+  fireEvent.click(btn('Cancel current part'));
   await screen.findByText(/Export cancelled/);
   expect(signal?.aborted).toBe(true);expect(mocks.rpc).toHaveBeenCalledTimes(1);expect(onLock.mock.calls).toEqual([[true],[false]]);
  });
  it('releases the lock on unmount during a held read',async()=>{
   let signal:AbortSignal|undefined;
   mocks.read.mockImplementation(async (_a,s:AbortSignal)=>{signal=s;return new Promise((_r,reject)=>s.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true}));});
-  const {onLock,unmount}=setup();fireEvent.click(btn('Start retained data export'));
+  const {onLock,unmount}=setup();fireEvent.click(btn('Download first export part'));
   await waitFor(()=>expect(signal).toBeDefined());unmount();
   expect(signal?.aborted).toBe(true);expect(onLock.mock.calls).toEqual([[true],[false]]);
  });
