@@ -80,10 +80,10 @@ export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;
    <p className="small">{page?'Archive index and selected page verified.':'Archive index verified. Choose a section and explicitly read its first page.'}</p>
    <label>Original archive section <select className="input" value={section} disabled={busy} onChange={e=>{setSection(e.target.value as ArchiveSection);setPage(null);}}>{archiveSections.map(s=><option key={s} value={s}>{titles[s]}</option>)}</select></label>
    {descriptor?.state==='absent_in_source'?<p>This relation was absent in the original source. No values inferred.</p>:descriptor?.rows===0?<p>Source relation present, known empty (0 rows).</p>:descriptor&&<>
-    <p>{descriptor.rows} original rows · {descriptor.pages.length} verified manifest page descriptors. One page loaded at a time.</p>
+    <p>{descriptor.rows} original {descriptor.rows===1?'row':'rows'} · {descriptor.pages.length} {descriptor.pages.length===1?'page':'pages'} in verified manifest. One page loaded at a time.</p>
     {!page?(busy?null:<Button disabled={busy} onClick={()=>navigate(section,0)}>Read first archive page</Button>):<>
-     <div className="analytics-toolbar" role="group" aria-label="Archive page navigation"><Button disabled={busy||page.page.page===0} onClick={()=>navigate(section,page.page.page-1)}>Previous archive page</Button><Button disabled={busy||page.reply.next_page===null} onClick={()=>navigate(section,page.reply.next_page!)}>Next archive page</Button></div>
-     <p role="status">Verified page {page.page.page+1} of {descriptor.pages.length} · {page.page.rows.length} rows</p>
+     {descriptor.pages.length>1&&<div className="analytics-toolbar" role="group" aria-label="Archive page navigation"><Button disabled={busy||page.page.page===0} onClick={()=>navigate(section,page.page.page-1)}>Previous archive page</Button><Button disabled={busy||page.reply.next_page===null} onClick={()=>navigate(section,page.reply.next_page!)}>Next archive page</Button></div>}
+     <p role="status">Verified page {page.page.page+1} of {descriptor.pages.length} · {page.page.rows.length} {page.page.rows.length===1?'row':'rows'}</p>
      <ArchiveRecords key={section+':'+page.page.page} page={page}/>
     </>}
    </>}
