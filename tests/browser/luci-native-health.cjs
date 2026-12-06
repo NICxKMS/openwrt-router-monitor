@@ -36,8 +36,8 @@ async function run(){
   await page.getByText(/spool allocation limit used; pending count not inferred/).waitFor();
   const pending=page.locator('.nicx-status-cell').filter({hasText:'Pending records at capture'});
   const oldest=page.locator('.nicx-status-cell').filter({hasText:'Oldest pending record at capture'});
-  assert.equal(await pending.locator('dd').innerText(),'Unknown');
-  assert.equal(await oldest.locator('dd').innerText(),'Unknown');
+  assert.equal(await pending.locator('dd').innerText(),'Not reported by agent');
+  assert.equal(await oldest.locator('dd').innerText(),'Not reported by agent');
   await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:7,queue_oldest_age_ms:2500}));
   assert.equal(await pending.locator('dd').innerText(),'7 records');
   assert.equal(await oldest.locator('dd').innerText(),'2 s');
@@ -51,14 +51,36 @@ async function run(){
   assert.equal(await table.getByRole('row').count(),18);
   assert.equal(await table.getByRole('row',{name:/^cpu /}).innerText().then(x=>x.includes('6 points / 60 s')&&x.includes('0 ms')&&x.includes('23 ms')&&x.includes('Published')),true);
   assert.equal(await table.getByRole('row',{name:/^memory /}).innerText().then(x=>x.includes('Sample 10 s; publish 60 s')&&x.includes('Not published')),true);
-  assert.equal(await table.getByRole('row',{name:/^traffic /}).innerText().then(x=>x.includes('Disabled')&&x.includes('Unknown')&&x.includes('Reported')),true);
+  assert.equal(await table.getByRole('row',{name:/^traffic /}).innerText().then(x=>x.includes('Disabled')&&x.includes('Collection disabled')&&x.includes('Reported')),true);
   assert.equal(await table.getByText('alien',{exact:true}).count(),0);
+  // Partial readings remain independent, and a positive sub-display value never becomes zero.
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,parent_cpu_pct:0.001,parent_rss_kb:0,parent_peak_rss_kb:null,service_cpu_pct:0,service_memory_state:'partial',service_usage_age_s:0,
+    collector_attempts:{...window.statusFixture.collector_attempts,cpu:{finished_ms:990000,lag_ms:0,duration_ms:null,published:true},memory:null}}));
+  await page.getByText('Runtime counters and agent resources',{exact:true}).click();
+  const cell=label=>page.locator('.nicx-status-cell').filter({has:page.getByText(label,{exact:true})}).locator('dd');
+  assert.equal(await cell('Agent parent RSS / peak').innerText(),'0 KiB / Not reported by agent');
+  assert.equal(await cell('Agent parent CPU share').innerText(),'Less than 0.01%');
+  assert.equal(await cell('Service CPU share').innerText(),'0.00%');
+  assert.equal(await cell('Charged service RAM').innerText(),'Unavailable as a total: partial coverage');
+  assert.equal(await cell('Service observation age').innerText(),'5 s');
+  const cpu=table.getByRole('row',{name:/^cpu /});
+  assert.match(await cpu.innerText(),/0 ms.*Reason unknown.*Published/s);
+  assert.match(await table.getByRole('row',{name:/^memory /}).innerText(),/No attempt reported yet/);
+  if(process.env.NICX_SCREENSHOTS)await page.screenshot({path:path.join(process.env.NICX_SCREENSHOTS,'luci-availability-'+name+'.png'),fullPage:true});
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,last_ack_uptime_ms:999000}));
+  assert.equal(await cell('Last acknowledged upload').innerText(),'Acknowledgment time unverified');
+  await page.getByRole('heading',{name:'Acknowledgment time unverified'}).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,last_ack_uptime_ms:0}));
+  assert.equal(await cell('Last acknowledged upload').innerText(),'No acknowledgment reported');
+  await page.getByText('Runtime counters and agent resources',{exact:true}).click();
+  await page.evaluate(()=>window.panel.update(window.statusFixture));
+
   await page.getByText(/Applied revision: 7 · Last HTTP response: 200 · Last acknowledged encoding: gzip/).waitFor();
   await page.getByText(/Session gap uncertainty: Yes/).waitFor();
   await page.evaluate(()=>window.panel.update({...window.statusFixture,router_uptime_s:995.01,status_uptime_s:995.019}));
   await page.getByText(/Last local status is recent/).waitFor();
   assert.match(await table.getByRole('row',{name:/^cpu /}).innerText(),/Published/);
-  assert.match(await table.getByRole('row',{name:/^traffic /}).innerText(),/Unknown/);
+  assert.match(await table.getByRole('row',{name:/^traffic /}).innerText(),/Collection disabled/);
   await page.evaluate(()=>window.panel.update(window.statusFixture));
   await page.getByText(/Last captured queue: Unknown · Oldest record at capture: Unknown/).waitFor();
   await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:15,queue_oldest_age_ms:98}));
@@ -117,7 +139,7 @@ async function run(){
   // Exact minimal native RPC stopped payload does not carry a native flag.
   await page.evaluate(()=>window.panel.update({running:false,protocol_version:2,boot_id:'fixture',enrolled:false,queue_bytes:16384,queue_limit_bytes:1048576}));
   await page.getByRole('heading',{name:'Not connected yet'}).waitFor();
-  await page.getByText('Agent stopped',{exact:true}).waitFor();
+  await page.locator('.nicx-service-state').filter({hasText:'Agent stopped'}).waitFor();
   assert.equal(await summary.isVisible(),false);
   assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).isVisible(),false);
   await page.evaluate(()=>window.panel.update({running:false,protocol_version:2,boot_id:'fixture',enrolled:true}));
@@ -127,6 +149,22 @@ async function run(){
   assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).isVisible(),false);
   await page.evaluate(()=>window.panel.update({running:false,protocol_version:2,native:false,enrolled:false}));
   await page.getByRole('heading',{name:'Native V2 status unavailable'}).waitFor();
+  // Optional exact status returned by the offline current RPC harness.
+  if(process.env.NICX_LUCI_RPC_FIXTURE){
+   const returned=JSON.parse(fs.readFileSync(process.env.NICX_LUCI_RPC_FIXTURE,'utf8'));
+   await page.evaluate(s=>window.panel.update(s),returned);
+   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
+   assert.equal(await pending.locator('dd').innerText(),'1 records');
+   assert.equal(await oldest.locator('dd').innerText(),'2 s');
+   assert.equal(await page.locator('.nicx-allocation-readout dd').innerText(),'4096 B / 1572864 B');
+   assert.match(await cell('Last acknowledged upload').innerText(),/^\d+ s ago$/);
+   assert.match(await cell('Destination identity').innerText(),/Verified in recent agent status/);
+   if(!(await table.isVisible()))await summary.click();
+   assert.match(await table.getByRole('row',{name:/^cpu /}).innerText(),/0 ms.*23 ms.*Published/s);
+   assert.match(await table.getByRole('row',{name:/^memory /}).innerText(),/No attempt reported yet/);
+   assert.match(await table.getByRole('row',{name:/^traffic /}).innerText(),/Collection disabled/);
+   if(process.env.NICX_SCREENSHOTS)await page.screenshot({path:path.join(process.env.NICX_SCREENSHOTS,'luci-rpc-'+name+'.png'),fullPage:true});
+  }
   assert.deepEqual(errors,[]);
   console.log(name+': bounded native queue metadata and policy/timing, unknown/future attempts, pressure, credential, stale, offline, keyboard, axe and legacy status rejected PASS');
   await context.close();

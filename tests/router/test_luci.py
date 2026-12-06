@@ -82,11 +82,20 @@ if(x.attempts!==Math.ceil(86400/17)||x.published!==Math.ceil(Math.floor(86400/61
         script=r"""
 const source=require('fs').readFileSync(process.argv[1],'utf8');
 const prefix=source.slice(0,source.indexOf('return view.extend('));
+String.prototype.format=function(...args){return this.replace(/%s/g,()=>String(args.shift()));};
 const fields=new Function('rpc','ui','E','_',prefix+';return serviceStatusFields;')({declare:()=>()=>{}},{},()=>{},s=>s);
 let result=fields({running:true,service_cpu_pct:0,service_memory_bytes:4096,service_memory_state:'partial',service_usage_age_s:20});
-if(result.serviceCpu!=='0.00%'||result.serviceMemory!=='—'||result.serviceCoverage!=='Partial coverage'||result.serviceAge!=='20 s')throw Error('partial accounting misreported');
+if(result.serviceCpu!=='0.00%'||result.serviceMemory!=='Unavailable as a total: partial coverage'||result.serviceCoverage!=='Partial coverage'||result.serviceAge!=='20 s at capture; current age unknown')throw Error('partial accounting misreported');
 result=fields({running:true,service_memory_bytes:4096,service_memory_state:'active'});
 if(result.serviceMemory!=='4 KiB')throw Error('verified charge missing');
+const identity=new Function('rpc','ui','E','_',prefix+';return observedDeviceText;')({declare:()=>()=>{}},{},()=>{},s=>s);
+const id='11111111-1111-4111-8111-111111111111';
+const observed={running:true,native:true,protocol_version:2,device_id:id,router_uptime_s:1000,status_uptime_s:995};
+if(!identity(observed,id).endsWith('Matches saved ID'))throw Error('match not shown');
+if(!identity(observed,'22222222-2222-4222-8222-222222222222').endsWith('Does not match saved ID'))throw Error('mismatch not shown');
+if(!identity({...observed,router_uptime_s:1100},id).includes('not currently verified'))throw Error('stale identity treated as current');
+if(identity({...observed,device_id:null},id)!=='Device ID not reported')throw Error('saved ID substituted for missing evidence');
+
 """
         subprocess.check_call(['node','-e',script,str(VIEW)])
 
