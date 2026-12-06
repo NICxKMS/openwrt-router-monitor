@@ -47,12 +47,6 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  expect(ownerApi).toHaveBeenCalledTimes(3);
  const todayQuery=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)![0].split('?')[1]);
  expect(Date.parse(todayQuery.get('to')!)-Date.parse(todayQuery.get('from')!)).toBe(86400000);
- fireEvent.click(screen.getByRole('button',{name:'Today'}));
- expect(ownerApi).toHaveBeenCalledTimes(3);
- fireEvent.change(screen.getByLabelText('Daily history start'),{target:{value:'2026-11-01'}});
- fireEvent.click(screen.getByRole('button',{name:'Today'}));
- expect(screen.getByLabelText('Daily history start')).toHaveProperty('value',todayQuery.get('from'));
- expect(ownerApi).toHaveBeenCalledTimes(3);
  fireEvent.click(screen.getByRole('button',{name:'Last 30 calendar days'}));
  await waitFor(()=>expect(screen.getAllByRole('row')).toHaveLength(31));
  const monthQuery=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)![0].split('?')[1]);
@@ -72,9 +66,6 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  fireEvent.click(screen.getByRole('button',{name:'Reveal selected day'}));
  expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(30);
  expect(ownerApi).toHaveBeenCalledTimes(4);
- fireEvent.click(screen.getByRole('button',{name:'Last 30 calendar days'}));
- expect(ownerApi).toHaveBeenCalledTimes(4);
- expect((screen.getByLabelText('Selected calendar day') as HTMLSelectElement).value).toBe(monthQuery.get('from'));
  fireEvent.click(screen.getByRole('button',{name:'Refresh daily range'}));
  await waitFor(()=>expect(ownerApi).toHaveBeenCalledTimes(5));
  await screen.findByRole('region',{name:'Selected daily usage'});

@@ -72,24 +72,21 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0,in
  const inspected=result?.rows.find(row=>row.day===selectedDay)??result?.rows.at(-1);
  const todayTotals=result?.rows.find(row=>row.day===today)?.totals;
  const todayBytes=todayTotals?.rx_bytes_exact!=null&&todayTotals?.tx_bytes_exact!=null?String(BigInt(todayTotals.rx_bytes_exact)+BigInt(todayTotals.tx_bytes_exact)):null;
- function apply(next:Range,refreshSame=false){
+ function apply(next:Range){
   if(!dailyUsageQuerySchema.safeParse({...next,scope,timezone:zone}).success){
    setError('Select 1–31 valid calendar days, with the end date exclusive.');return;
   }
-  const changed=next.from!==range.from||next.to!==range.to;
-  setError('');setDraft(next);
-  if(!changed&&!refreshSame)return;
-  setExportError('');setExportStatus('');
-  if(changed){setSelectedDay('');setRange(next);}
-  else setReload(v=>v+1);
+  setError('');setExportError('');setExportStatus('');
+  if(next.from!==range.from||next.to!==range.to)setSelectedDay('');
+  setDraft(next);setRange(next);setReload(v=>v+1);
  }
  return <section className="stack analytics-daily" aria-label="Daily usage history">
   <div className="analytics-heading"><h3>Daily usage history</h3><span className="analytics-count">{zone}</span></div>
   <p className="small muted">Independent calendar-day view · {zone} · selected {scope} ledger. End date exclusive. Exact attributed bytes only; gaps and ambiguous boundary intervals are not allocated to a day. Never add overlapping ledger totals or possible additional bytes. This snapshot is refreshed only on request.</p>
   {initialPeriod&&<p className="small muted">Selected billing dates: {initialPeriod.from} → {initialPeriod.to} (exclusive). {range.from===initialPeriod.from&&range.to===initialPeriod.to?'Showing this complete calendar range.':range.from===initialPeriod.from&&range.to<initialPeriod.to?'Showing dates through today only.':'Showing an independent bounded date range; it may differ from the selected billing dates.'}</p>}
   {!query.loading&&!query.error&&!query.refreshError&&result&&result.rows.some(row=>row.day===today)&&<section className="monitor-today" aria-label="Today recorded usage"><span>Today · {today}</span><strong>{displayUsage(todayBytes)}</strong><p className="small muted">Recorded download + upload only; day is in progress and may have gaps.</p></section>}
-  <p className="small muted">Applied range: {range.from} → {range.to} (end exclusive), {zone}. Presets load a different range immediately; select Refresh daily range to re-read the applied dates. Custom dates below are a draft.</p><div role="group" aria-label="Daily history presets" className="product-daily-presets"><Button aria-pressed={range.from===today&&range.to===todayRange.to} onClick={()=>apply(todayRange)}>Today</Button><Button aria-pressed={range.from===weekRange.from&&range.to===weekRange.to} onClick={()=>apply(weekRange)}>Last seven calendar days</Button><Button aria-pressed={range.from===monthRange.from&&range.to===monthRange.to} onClick={()=>apply(monthRange)}>Last 30 calendar days</Button></div>
-  <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();apply(draft,true);}}>
+  <p className="small muted">Applied range: {range.from} → {range.to} (end exclusive), {zone}. Presets load immediately; custom dates below are a draft.</p><div role="group" aria-label="Daily history presets" className="product-daily-presets"><Button aria-pressed={range.from===today&&range.to===todayRange.to} onClick={()=>apply(todayRange)}>Today</Button><Button aria-pressed={range.from===weekRange.from&&range.to===weekRange.to} onClick={()=>apply(weekRange)}>Last seven calendar days</Button><Button aria-pressed={range.from===monthRange.from&&range.to===monthRange.to} onClick={()=>apply(monthRange)}>Last 30 calendar days</Button></div>
+  <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();apply(draft);}}>
    <label>Daily history start <Input type="date" required aria-invalid={!!error} aria-describedby={error?'daily-range-error':undefined} value={draft.from} onChange={e=>setDraft(v=>({...v,from:e.target.value}))}/></label>
    <label>Daily history end (exclusive) <Input type="date" required aria-invalid={!!error} aria-describedby={error?'daily-range-error':undefined} value={draft.to} onChange={e=>setDraft(v=>({...v,to:e.target.value}))}/></label>
    <Button type="submit">{draftChanged?'Apply daily range':'Refresh daily range'}</Button>{draftChanged&&<Button type="button" onClick={()=>{setDraft(range);setError('');}}>Revert daily draft</Button>}

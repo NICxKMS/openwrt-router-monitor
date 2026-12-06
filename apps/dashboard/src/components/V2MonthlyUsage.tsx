@@ -193,7 +193,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
  const ledgerActions=<section className="analytics-ledger-secondary" aria-label="Additional ledger controls">
   <div className="analytics-ledger-actions"><Button aria-expanded={catalogOpen} disabled={saving||!!edit} onClick={()=>setCatalogOpen(v=>!v)}>{catalogOpen?'Hide retained uplink identities':'Browse retained uplink identities'}</Button>
   <details className="product-scope-help"><summary>How traffic scopes are counted</summary>{scopeNote}</details></div>
-  <p className="small muted analytics-ledger-note">Uplink ledgers may overlap; never add them to the combined total. Choosing a different ledger opens its current period.</p>
+  <p className="small muted analytics-ledger-note">Uplink ledgers may overlap; never add them to the combined total.</p>
   {catalogOpen&&<ScopeCatalog device={deviceId} selected={scope} choose={chooseScope} disabled={saving||!!edit} refresh={refresh+manualRefreshBucket}/>}
  </section>;
  const controls=<section className="analytics-billing-controls" aria-label="Billing period and ledger controls">
