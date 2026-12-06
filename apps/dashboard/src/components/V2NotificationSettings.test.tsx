@@ -46,7 +46,7 @@ describe('V2 explicit owner notification settings',()=>{
     expect(screen.getByText(/cannot recall a message/)).toBeTruthy();
     fireEvent.click(button('Cancel'));expect(api).toHaveBeenCalledTimes(1);
     fireEvent.click(button('Disable notification queue'));
-    fireEvent.click(button('Confirm disable notifications'));
+    fireEvent.click(button('Confirm disable delivery queue'));
     await screen.findByText('Queue opt-out confirmed.');
     await screen.findByText('Notification queue disabled');
     expect(api.mock.calls[1]).toEqual([path,{enabled:false},'PUT',expect.any(AbortSignal)]);
@@ -97,4 +97,16 @@ describe('V2 explicit owner notification settings',()=>{
     await waitFor(()=>expect(api).toHaveBeenCalledTimes(1));
     view.unmount();expect(signal?.aborted).toBe(true);
   });
+});
+
+it('keeps the last preference receipt distinct from a failed status read',async()=>{
+ api.mockResolvedValueOnce(state()).mockResolvedValueOnce(state({enabled:true})).mockRejectedValueOnce(new Error('fixture read failed'));
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification queue disabled');
+ fireEvent.click(button('Enable notification queue'));
+ await screen.findByText('Queue opt-in confirmed.');
+ await screen.findByText('fixture read failed');
+ expect(screen.queryByText('Notification queue enabled')).toBeNull();
+ expect(screen.queryByRole('button',{name:'Disable notification queue'})).toBeNull();
+ expect(api).toHaveBeenCalledTimes(3);
 });
