@@ -99,7 +99,8 @@ node --import tsx "$tests/pressure-validate.mts" < "$out/pressure.jsonl"
 # text under sanitizers. Reuse already compiled pressure objects, no extra SDK.
 pressure_fault_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/pressure-fault-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${pressure_fault_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure-fault"
-"$out/pressure-fault"
+"$out/pressure-fault" > "$out/pressure-fault.log"
+cat "$out/pressure-fault.log"
 task_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/process-cpu-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${task_sources[@]}" "${json_libs[@]}" -lm -o "$out/tasks"
 "$out/tasks" > "$out/tasks.jsonl"
@@ -272,6 +273,11 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/pressure-target" > "$out/pressure-target.jsonl"
   node --import tsx "$tests/pressure-validate.mts" < "$out/pressure-target.jsonl"
   cmp "$out/pressure.jsonl" "$out/pressure-target.jsonl"
+  # Compare the real target ISA against host ASan/UBSan for the exact
+  # same deterministic malformed kernel-input corpus; no extra packages.
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/clock.c" "$tests/pressure-fault-test.c" -lm -o "$out/pressure-fault-target"
+  "${em[@]}" "$out/pressure-fault-target" > "$out/pressure-fault-target.log"
+  cmp "$out/pressure-fault.log" "$out/pressure-fault-target.log"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${task_sources[@]}" -ljson-c -lm -o "$out/tasks-target"
   "${em[@]}" "$out/tasks-target" > "$out/tasks-target.jsonl"
   node --import tsx "$tests/process-cpu-validate.mts" < "$out/tasks-target.jsonl"
