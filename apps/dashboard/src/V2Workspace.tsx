@@ -3,7 +3,7 @@ import {House,Network,ChartNoAxesCombined,Cpu,Activity,Search,Settings2,Radio,Re
 import './v2-accessibility.css';
 import './v2-product.css';
 import './v2-operations.css';
-import {readPreference,writePreference} from './lib/v2-preferences';
+import {readPreference,writePreference,readTheme,persistTheme} from './lib/v2-preferences';
 import {parseViewHash,viewHash,productPages,type ViewIntent,type ViewPage,type QuotaInvestigation} from './lib/v2-view-intent';
 import type {HistorySelection,SelectionOpen} from './components/V2SelectedHistory';
 import type {Session} from '@supabase/supabase-js';
@@ -13,10 +13,11 @@ import {actionError} from './lib/async';
 import {Button,Card,Input,QueryState} from './components/ui/primitives';
 import {Brand} from './components/Brand';
 import {PageBoundary} from './components/PageBoundary';
-import {decimalGB} from './lib/v2-format';
+import {readableBytes} from './lib/v2-format';
+import {formatMeasuredRate} from './lib/v2-display-rate';
 import V2ProductHome,{EvidenceStatus,VitalSummary,type NavigateProduct} from './components/V2ProductHome';
 import {evidenceCurrent} from './lib/v2-evidence';
-import {observationState,ageLabel,cadenceLabel,coreValues,memoryUsed,exactBytes,intervalMbps,measuredInterval,currentSelective,reportedQueue} from './lib/v2-live';
+import {observationState,ageLabel,cadenceLabel,coreValues,memoryUsed,exactBytes,measuredInterval,currentSelective,reportedQueue} from './lib/v2-live';
 import {DisplayZoneContext,defaultDisplayZone,validDisplayZone,useDisplayTime} from './lib/v2-timezone';
 import {Credentials,type LeaveState,type RegisterLeaveCheck} from './components/V2Management';
 import {streamCode} from '@nicx/shared/v2/streams';
@@ -100,9 +101,9 @@ function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHisto
  const pressure=overview?currentSelective(overview,'pressure'):null,connectivity=overview?currentSelective(overview,'connectivity'):null,sqm=overview?currentSelective(overview,'sqm'):null;
  const health=overview?currentSelective(overview,'agent_health'):null,queue=overview?reportedQueue(overview):null;
  const zone=overview?overviewZone(overview).zone:null;
- const rate=(bytes:string|null)=>{const r=intervalMbps(bytes,interval);return r===null?'Rate unknown':r+' Mbps (measured interval)';};
+ const rate=(bytes:string|null)=>{const r=formatMeasuredRate(bytes,interval);return r==='—'?'Rate unknown':r+' (measured interval)';};
  const gauge=(value:number|null|undefined,unit:string)=>value==null?'Unknown':value+' '+unit;
- const cards=[{stream:'cpu',name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu+'%':'—'},{stream:'memory',name:'Memory used (total minus available)',value:used===null?'—':used.toFixed(1)+'%'},{stream:'temperature',name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?temp+' °C':'—'},{stream:'traffic',name:'Last interval download',value:decimalGB(rx),exact:rx,rate:rate(rx)},{stream:'traffic',name:'Last interval upload',value:decimalGB(tx),exact:tx,rate:rate(tx)}];
+ const cards=[{stream:'cpu',name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu+'%':'—'},{stream:'memory',name:'Memory used (total minus available)',value:used===null?'—':used.toFixed(1)+'%'},{stream:'temperature',name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?temp+' °C':'—'},{stream:'traffic',name:'Last interval download',value:readableBytes(rx),exact:rx,rate:rate(rx)},{stream:'traffic',name:'Last interval upload',value:readableBytes(tx),exact:tx,rate:rate(tx)}];
  // Same-boot producer changes can retain a structural revision; fence both.
  const structureScope=l?l.active_producer_key+':'+l.structure_revision:'';
  useLayoutEffect(()=>{if(overview)onRouterZone(id,structureScope,zone);},[id,!!overview,structureScope,zone,onRouterZone]);
@@ -268,8 +269,8 @@ export default function V2Workspace({session}:{session:Session}){
  const activitySection=page==='Activity'?(intent.section??'incidents'):undefined;
  const currentSelectedHistory=selectedHistory?.device===id&&selectedHistory.owner===session.user.id?selectedHistory.selection:null;
  useEffect(()=>{if(selectedHistory&&!currentSelectedHistory)setSelectedHistory(null);},[selectedHistory,currentSelectedHistory]);
- const [theme,setTheme]=useState<'light'|'dark'>(()=>readPreference<string>('theme','dark')==='light'?'light':'dark');
- useEffect(()=>{document.documentElement.dataset.theme=theme;writePreference('theme',theme);},[theme]);
+ const [theme,setTheme]=useState(readTheme);
+ useEffect(()=>persistTheme(theme),[theme]);
  const zoneKey='v2-display-zone:'+session.user.id;
  const [zoneOverride,setZoneOverride]=useState(()=>{const v=readPreference<unknown>(zoneKey,'');return validDisplayZone(v)?v:'';});
  const [zoneDraft,setZoneDraft]=useState(zoneOverride),[zoneError,setZoneError]=useState('');
