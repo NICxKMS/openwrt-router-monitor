@@ -328,3 +328,5 @@
 .v2-workspace .ops-core-values>div+div {border-block-start:1px solid var(--border)}
 .v2-workspace .ops-core-values dd {margin:0;font-variant-numeric:tabular-nums;min-width:0}
 @media(max-width:480px){.v2-workspace .ops-core-values>div {grid-template-columns:minmax(0,1fr);gap:2px}}
+
+.v2-workspace .ops-exact-table-counter {white-space:nowrap;overflow-wrap:normal;word-break:normal;font-variant-numeric:tabular-nums}

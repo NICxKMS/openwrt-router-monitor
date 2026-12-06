@@ -27,9 +27,15 @@ function Raw({detail}:{detail:unknown}){
  const [open,setOpen]=useState(false);
  return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Raw retained detail</summary>{open&&<><p className="small muted">Decoded retained payload (JSON), not the original serialized byte stream.</p><RawText detail={detail}/></>}</details>;
 }
+// Keep large exact counters together; ordinary tables already have a
+// focusable local scroll container, while compact rows need their own bound.
+function ExactCellValue({value,compact}:{value:unknown;compact:boolean}){
+ const longInteger=typeof value==='number'?Number.isSafeInteger(value)&&Math.abs(value)>=1000000000:typeof value==='string'&&/^-?[0-9]{10,}$/.test(value);
+ return longInteger?<span className={compact?'ops-exact-byte-scroll ops-exact-table-counter':'ops-exact-table-counter'} tabIndex={compact?0:undefined}>{fmt(value)}</span>:<>{fmt(value)}</>;
+}
 function Table({caption,columns,rows,compact=false,wide=false}:{caption:string;columns:string[];rows:unknown[][];compact?:boolean;wide?:boolean}){
  if(rows.length===0)return <p className="small muted">{caption}: no rows reported.</p>;
- return <div className={compact?"monitor-table product-compact-table":wide?"monitor-table collector-wide-matrix":"monitor-table"} role="region" aria-label={caption+' table scroll area'} tabIndex={0} style={{overflowX:'auto'}}><table role={compact?"table":undefined}><caption>{caption}</caption><thead role={compact?"rowgroup":undefined}><tr role={compact?"row":undefined}>{columns.map(c=><th key={c} scope="col" role={compact?"columnheader":undefined}>{c}</th>)}</tr></thead><tbody role={compact?"rowgroup":undefined}>{rows.map((r,i)=><tr key={i} role={compact?"row":undefined}>{r.map((v,j)=>j===0?<th key={j} scope="row" role={compact?"rowheader":undefined}>{fmt(v)}</th>:<td key={j} role={compact?"cell":undefined}>{compact&&<span className="product-cell-label" aria-hidden="true">{columns[j]}</span>}{fmt(v)}</td>)}</tr>)}</tbody></table></div>;
+ return <div className={compact?"monitor-table product-compact-table":wide?"monitor-table collector-wide-matrix":"monitor-table"} role="region" aria-label={caption+' table scroll area'} tabIndex={0} style={{overflowX:'auto'}}><table role={compact?"table":undefined}><caption>{caption}</caption><thead role={compact?"rowgroup":undefined}><tr role={compact?"row":undefined}>{columns.map(c=><th key={c} scope="col" role={compact?"columnheader":undefined}>{c}</th>)}</tr></thead><tbody role={compact?"rowgroup":undefined}>{rows.map((r,i)=><tr key={i} role={compact?"row":undefined}>{r.map((v,j)=>j===0?<th key={j} scope="row" role={compact?"rowheader":undefined}>{<ExactCellValue value={v} compact={compact}/>}</th>:<td key={j} role={compact?"cell":undefined}>{compact&&<span className="product-cell-label" aria-hidden="true">{columns[j]}</span>}<ExactCellValue value={v} compact={compact}/></td>)}</tr>)}</tbody></table></div>;
 }
 type SortOption<T>={id:string;label:string;value:(row:T)=>string|number|null|undefined;descending?:boolean};
 function LocalBrowse<T>({rows,label,search,sorts,defaultSort,band,bandLabel="Client band",render,compact=false}:{rows:T[];label:string;search:(row:T)=>string;sorts:SortOption<T>[];defaultSort?:string;band?:(row:T)=>string;bandLabel?:string;compact?:boolean;render:(rows:T[],sort:string)=>ReactNode}){

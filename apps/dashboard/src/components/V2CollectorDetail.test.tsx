@@ -460,3 +460,11 @@ it('does not imply absence when the observed qdisc enumeration is incomplete and
  for(const reason of ['Pressure stall measurements not reported.','Virtual memory activity counters not reported.','Compressed swap measurements not reported.','Network softirq interval counts not reported.'])expect(screen.getByText(reason)).toBeTruthy();
  expect(screen.getByText(/Comparable network CPU interval not established/)).toBeTruthy();
 });
+
+it('keeps exact large numeric and string counters as unbroken table tokens',()=>{
+ const detail={cpu:{cpu_pct:50,cores:{cpu0:50},modes:{},core_modes:{},scheduler:{ctxt:'18446744073709551615'},observed_cores:1,core_limit:16,window_s:10}};
+ render(<V2CollectorDetail stream="cpu" detail={detail}/>);
+ const token=screen.getByText('18446744073709551615',{exact:true});
+ expect(token.className).toContain('ops-exact-table-counter');
+ expect(token.getAttribute('tabindex')).toBeNull();
+});
