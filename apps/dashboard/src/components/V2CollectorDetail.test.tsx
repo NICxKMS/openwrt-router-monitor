@@ -122,6 +122,11 @@ it('keeps scanned-set RSS, incomplete PSS and charged cgroup subset distinct',()
  const table=screen.getByRole('table',{name:'Service cgroup resources'});
  expect(within(table).getByText('Partial · measured subset')).toBeTruthy();
  expect(within(table).getByText('1 / 2')).toBeTruthy();
+ const counters=within(screen.getByRole('table',{name:'Detailed service resource counters'}));
+ expect(counters.getByRole('columnheader',{name:'CPU window (s)'})).toBeTruthy();
+ expect(counters.getByRole('columnheader',{name:'Peak memory (B)'})).toBeTruthy();
+ expect(counters.getByText('16,384')).toBeTruthy();
+ expect(counters.getAllByText('Not reported').length).toBeGreaterThan(0);
  expect(screen.getByText(/not additive with process PSS/)).toBeTruthy();
  rerender(<V2CollectorDetail stream="process_memory" detail={{...detail,process_accounting:{observed:0,scanned:0,pss_measured:0,omitted:0,rss_kb:0,measured_pss_kb:null},service_resources:{...detail.service_resources,discovered_services:0,reported_services:0,omitted_or_unverified:0,agent_membership_verified:false,rows:[]}}}/>);
  expect(screen.getByText(/zero scanned-set RSS is not zero/)).toBeTruthy();
@@ -454,6 +459,10 @@ it('replaces empty CPU measurement tables with explicit unknown reasons and reta
  render(<V2CollectorDetail stream="cpu" detail={{cpu:{cpu_pct:null,cores:{cpu0:null},modes:{},core_modes:{},scheduler:{ctxt:'0'},observed_cores:1,core_limit:16,window_s:null}}}/>);
  expect(screen.getByText(/Sampling window: Not reported/)).toBeTruthy();
  expect(screen.getByText(/Comparable interval not established/)).toBeTruthy();
+ expect(screen.getByText(/0 cores with measured utilization/)).toBeTruthy();
+ expect(screen.getByText(/Unreported CPU time modes: user, nice, system/)).toBeTruthy();
+ expect(screen.getByText(/Per-core time modes not reported for cpu0/)).toBeTruthy();
+ expect(screen.getByText(/Unreported scheduler counters: intr, softirq/)).toBeTruthy();
  expect(screen.getByText('Aggregate CPU time distribution (%): no rows reported.')).toBeTruthy();
  expect(screen.getByText('Per-core CPU time modes (%): no rows reported.')).toBeTruthy();
  expect(within(screen.getByRole('table',{name:'CPU scheduler counters (cumulative)'})).getByText('0')).toBeTruthy();
@@ -491,4 +500,14 @@ it('distinguishes omitted controller evidence, no recent record, and inapplicabl
  const protection=within(screen.getByRole('table',{name:'Additional protection counts (requested one-hour window)'}));
  expect(within(protection.getByRole('row',{name:'Safe browsing replacements 0'})).getByText('0')).toBeTruthy();
  expect(protection.getAllByText('Not reported')).toHaveLength(2);
+});
+
+it('retains explicit hardware steering failure and distinguishes absent softirq counters from zero',()=>{
+ const base={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,steering:{irqs:[],queues:[],reason:'unavailable_or_oversize'}};
+ const {rerender}=render(<V2CollectorDetail stream="hardware" detail={{...base,cpu_softirq:{}}}/>);
+ expect(screen.getByText('Steering source unavailable or exceeded the capture limit.')).toBeTruthy();
+ expect(screen.getByText('Cumulative software interrupt counters not reported; reason unknown.')).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Cumulative software interrupt counters'})).toBeNull();
+ rerender(<V2CollectorDetail stream="hardware" detail={{...base,cpu_softirq:{NET_RX:'0'}}}/>);
+ expect(within(screen.getByRole('table',{name:'Cumulative software interrupt counters'})).getByText('0')).toBeTruthy();
 });
