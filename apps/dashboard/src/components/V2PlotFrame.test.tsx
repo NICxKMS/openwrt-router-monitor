@@ -29,3 +29,10 @@ it('uses discrete byte ticks and one readable SI multiplier at uint64 scale',()=
  expect(axis.ticks.every(t=>Number.isInteger(t.value)&&t.label.length<8)).toBe(true);
  expect(measureTicks(0,1,false).ticks.some(t=>!Number.isInteger(t.value))).toBe(true);
 });
+
+it('uses readable continuous reference ticks and preserves signed domains',()=>{
+ const ticks=measureTicks(-71,-49).ticks;
+ expect(ticks.every(t=>t.value>=-71&&t.value<=-49)).toBe(true);
+ expect(ticks.map(t=>t.value)).toEqual([-70,-60,-50]);
+ expect(measureTicks(0,100).ticks.map(t=>t.value)).toEqual([0,25,50,75,100]);
+});
