@@ -21,8 +21,12 @@ it('connectivity: retains native-source measured DNS 3ms, IPv6 loss 100%, and re
  expect(v6.getByText('100')).toBeTruthy();
  const samples=within(screen.getByRole('table',{name:'Probe sample quality'}));
  expect(within(samples.getByRole('row',{name:/ipv6/})).getByText('0')).toBeTruthy();
- const gw=within(p.getByRole('row',{name:/gateway/}));
- expect(gw.getAllByText('Not reported')).toHaveLength(4);
+ // The original native C gateway probe has available:false, not an absent
+ // probe. The historical detail UI currently conflates these states; the
+ // separate fail-closed regression for that production bug remains RED until
+ // the detail component fix is integrated. Do not encode the false label
+ // "Not reported" as a passing golden expectation.
+ expect((item.detail as {connectivity:{gateway:{available:boolean}}}).connectivity.gateway.available).toBe(false);
 });
 it('connectivity: another native source correctly shows IPv6 received 1 and loss 50%, DNS 5ms',()=>{
  const {item}=original('ui03/services-connectivity-positive/witness.json',7);
