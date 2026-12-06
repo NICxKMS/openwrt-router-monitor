@@ -219,3 +219,12 @@
  .analytics-history-records .analytics-exact-token{display:inline-block;max-width:100%;overflow-x:auto;vertical-align:bottom}
  .analytics-history-actions .analytics-toolbar{gap:6px}
 }
+
+/* Constrain the disclosure itself, not only its scrolling child. An open
+   wide exact matrix must never enlarge the grid track or the summary hit box. */
+.analytics-investigation{min-width:0;max-width:100%}
+.analytics-investigation .analytics-track{grid-template-columns:minmax(0,1fr);min-width:0;max-width:100%}
+.analytics-track-records{min-width:0;max-width:100%;width:100%;box-sizing:border-box}
+.analytics-track-records>summary{display:list-item;box-sizing:border-box;min-width:0;max-width:100%;min-height:36px;cursor:pointer;overflow-wrap:anywhere;padding-block:8px}
+.analytics-track-records>.analytics-table{min-width:0;max-width:100%;width:100%;box-sizing:border-box;overflow-x:auto}
+@media(max-width:600px){.analytics-track-records>summary{min-height:44px}}
