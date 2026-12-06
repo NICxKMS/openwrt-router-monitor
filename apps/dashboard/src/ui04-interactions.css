@@ -68,7 +68,7 @@
 .ui04-confirmation { display:grid; gap:12px; border:1px solid var(--red); border-radius:6px; padding:16px; }
 .ui04-confirmation .button { justify-self:start; max-width:100%; white-space:normal; }
 .ui04-confirmation code { overflow-wrap:anywhere; }
-.ui04-confirmation .ui04-expiration { font-variant-numeric:tabular-nums; color:var(--muted); }
+.ui04-confirmation .ui04-expiration { font-variant-numeric:tabular-nums; color:var(--text); }
 .ui04-danger-operation > .small { max-width:80ch; }
 .ui04-export-progress { display:grid; gap:8px; border-top:1px solid var(--border); padding-top:12px; }
 .ui04-export-progress progress { width:min(100%,420px); height:8px; accent-color:var(--accent); }
@@ -84,10 +84,10 @@
 .ui04-credential-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
 .ui04-credential-actions > div { border-top:1px solid var(--border); padding-top:14px; display:grid; justify-items:start; gap:8px; }
 .ui04-credential-actions > div + div > strong { color:var(--red); }
-.ui04-delete-scope { display:grid; grid-template-columns:76px minmax(0,1fr); gap:8px 12px; border-left:2px solid var(--border); padding:8px 12px; margin:0; }
+.ui04-delete-scope { display:grid; grid-template-columns:minmax(min-content,auto) minmax(0,1fr); gap:8px 12px; border-inline-start:2px solid var(--border); padding:8px 12px; margin:0; }
 .ui04-delete-scope dt { color:var(--muted); font-weight:600; }
 .ui04-delete-scope dd { margin:0; }
-.ui04-delete-scope dt:first-child { color:var(--red); }
+.ui04-delete-scope dt.ui04-removes { color:var(--red); }
 .ui04-secret textarea { width:100%; overflow-wrap:anywhere; }
 .ui04-confirmation:focus-visible,.ui04-rules [tabindex="-1"]:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 @media(max-width:680px){ .ui04-credential-actions { grid-template-columns:minmax(0,1fr); } }
@@ -138,3 +138,13 @@
 
 .ui04-export-preparation { display:grid; gap:8px; border-block-start:1px solid var(--border); padding-block-start:12px; }
 .ui04-export-preparation h4,.ui04-export-preparation p { margin:0; }
+
+.ui04-confirmation-target { display:grid; gap:4px; min-width:0; }
+.ui04-confirmation-target code { overflow-wrap:anywhere; }
+@media (max-width:400px) {
+ .ui04-delete-scope { grid-template-columns:minmax(0,1fr); gap:4px; padding-inline:8px 0; }
+ .ui04-delete-scope dd+dt { margin-block-start:8px; }
+}
+
+.ui04-advanced-identity { display:grid; gap:8px; border-block-start:1px solid var(--border); padding-block-start:16px; margin-block-start:8px; min-width:0; }
+.ui04-advanced-identity h4,.ui04-credential-actions h4 { margin:0; }
