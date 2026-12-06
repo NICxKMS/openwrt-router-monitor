@@ -137,3 +137,22 @@ it('retains a skipped civil date as no elapsed day, never a measured zero or inf
  expect(downloadV2Export).toHaveBeenCalledWith(expect.objectContaining({device,metadata:expect.objectContaining({calendar_timezone:zone,from:day,to:next})}),rows,'json');
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+ {rx:'123',tx:null,headline:'Download: 123 B',missing:'Upload'},
+ {rx:null,tx:'0',headline:'Upload: 0 B',missing:'Download'},
+])('shows the known direction in Today without inventing a combined total ($headline)',async({rx,tx,headline,missing})=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const p=new URLSearchParams(path.split('?')[1]),from=p.get('from')!,to=p.get('to')!;
+  const rows=Array.from({length:(Date.parse(to)-Date.parse(from))/86400000},(_,i)=>{
+   const start=new Date(Date.parse(from)+i*86400000).toISOString(),end=new Date(Date.parse(start)+86400000).toISOString();
+   return {day:start.slice(0,10),start_at:start,end_at:end,totals:{rx_bytes_exact:rx,tx_bytes_exact:tx,rx_possible_additional:null,tx_possible_additional:null,wall_coverage:{elapsed_ms:'86400000',rx_observed_wall_ms:rx===null?'0':'10000',tx_observed_wall_ms:tx===null?'0':'10000',rx_unconfirmed_ms:rx===null?'86400000':'86390000',tx_unconfirmed_ms:tx===null?'86400000':'86390000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}};
+  });
+  return {device_id:device,scope:'usbwan',timezone:'UTC',from,to,computed_at:new Date().toISOString(),rows};
+ });
+ render(<V2DailyUsage device={device} scope="usbwan" zone="UTC"/>);
+ const today=await screen.findByRole('region',{name:'Today recorded usage'});
+ expect(today.querySelector('strong')?.textContent).toBe(headline);
+ expect(today.textContent).toContain(missing+' not reported; combined total unavailable.');
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
