@@ -15,7 +15,7 @@ it('distinguishes old or invalid snapshots from zero reported losses',()=>{
  const {rerender}=render(<V2Coverage detail={{local_loss_count:0}}/>);
  expect(screen.getByText(/unavailable in this snapshot/)).toBeTruthy();
  rerender(<V2Coverage detail={{...detail,coverage:{version:1,streams:{}},local_loss_count:0,skipped_slots:0,server_rejected_count:0}}/>);
- expect(screen.getByText(/Complete coverage is not established/)).toBeTruthy();
+ expect(screen.getByText(/No per-stream loss counter rows reported.*complete coverage is not established/)).toBeTruthy();
 });
 
 it('reports uncertain raw reader loss separately from counted spool losses',()=>{
@@ -65,4 +65,27 @@ it('distinguishes zero queued records from unknown queue source age without infe
  rerender(<V2Coverage detail={{...detail,queue_record_count:1,queue_oldest_age_ms:0,adaptive_active:1}}/>);
  expect(screen.getByText(/1 queued record.*Oldest queued record at capture: 0 s/)).toBeTruthy();
  expect(screen.getByText(/Adaptive pressure deferral active/)).toBeTruthy();
+});
+
+it('does not claim zero total loss when per-stream counters are empty but log-reader dropped occurrences exist',()=>{
+ const {rerender}=render(<V2Coverage detail={{...detail,coverage:{version:1,streams:{}},local_loss_count:0,skipped_slots:0,server_rejected_count:0,reader_dropped_occurrences:12,reader_backlog_discard_uncertain:true}}/>);
+ expect(screen.getByText(/No per-stream loss counter rows reported in this snapshot/)).toBeTruthy();
+ expect(screen.getByText(/Other streams, log-reader drops, unobserved gaps and missing reports may be unknown/)).toBeTruthy();
+ expect(screen.getByText('12')).toBeTruthy();
+ expect(screen.getByText(/Raw log-reader backlog may have been lost or discarded/)).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Per-stream counters (reported only)'})).toBeNull();
+ rerender(<V2Coverage detail={{...detail,coverage:{version:1,streams:{}},local_loss_count:0,skipped_slots:0,server_rejected_count:0,reader_dropped_occurrences:0,reader_backlog_discard_uncertain:false}}/>);
+ expect(screen.getByText(/No per-stream loss counter rows reported/)).toBeTruthy();
+ expect(screen.getByText(/complete coverage is not established/)).toBeTruthy();
+});
+
+it('distinguishes reported zero per-stream counters from no reported stream counters',()=>{
+ const base={...detail,local_loss_count:0,skipped_slots:0,server_rejected_count:0,reader_dropped_occurrences:12};
+ const {rerender}=render(<V2Coverage detail={{...base,coverage:{version:1,streams:{}}}}/>);
+ expect(screen.getByText(/No per-stream loss counter rows reported in this snapshot/)).toBeTruthy();
+ rerender(<V2Coverage detail={{...base,coverage:{version:1,streams:{cpu:[0,0,0,0,0,0],memory:[0,0,0,0,0,0]}}}}/>);
+ expect(screen.getByText(/All reported per-stream loss counters were zero for 2 streams/)).toBeTruthy();
+ expect(screen.queryByText(/No per-stream loss counter rows reported/)).toBeNull();
+ expect(screen.getByText('12',{exact:true})).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Per-stream counters (reported only)'})).toBeNull();
 });

@@ -7,6 +7,7 @@ export function V2Coverage({detail,labels={}}:{detail:unknown;labels?:Record<str
  if(!parsed.success)return <p className="muted">Per-stream loss reporting unavailable in this snapshot. Missing information is not zero loss.</p>;
  const v=parsed.data;
  const rows=Object.entries(v.coverage.streams).filter(([,row])=>row?.some(n=>n>0));
+ const streamsWithCounters=Object.values(v.coverage.streams).filter((row):row is NonNullable<typeof row>=>row!==undefined).length;
  return <section className="stack analytics-coverage-report" aria-label="Reported data loss">
   <h3>Reported data loss</h3>
   <p>Cumulative producer RAM counters; not counts for the selected billing period. Unobserved losses may be absent. Complete coverage is not established.</p>
@@ -20,7 +21,7 @@ export function V2Coverage({detail,labels={}}:{detail:unknown;labels?:Record<str
    <div><span>Rejected observations</span><strong>{v.server_rejected_count.toLocaleString()}</strong></div>
    <div><span>Dropped log occurrences (current reader)</span><strong>{v.reader_dropped_occurrences?.toLocaleString()??'Not reported'}</strong></div>
   </div>
-  {rows.length===0?<p>No nonzero per-stream loss counters reported. Omitted streams are not proof of zero loss or complete coverage.</p>:<div className="analytics-table analytics-loss-table" role="region" aria-label="Per-stream loss counters table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Streams with reported nonzero loss counters</caption><thead><tr><th scope="col">Stream</th>{coverageReasons.map(r=><th key={r} scope="col">{reasonLabels[r]}</th>)}</tr></thead><tbody>{rows.map(([id,row])=><tr key={id}><th scope="row">{id==='unknown'?'Unattributed / older counters':labels[id]??id.replaceAll('_',' ')}</th>{row!.map((n,i)=><td key={i}>{n.toLocaleString()}</td>)}</tr>)}</tbody></table></div>}
+  {rows.length===0?<p>{streamsWithCounters===0?'No per-stream loss counter rows reported in this snapshot.':'All reported per-stream loss counters were zero for '+streamsWithCounters+' streams.'} Other streams, log-reader drops, unobserved gaps and missing reports may be unknown; complete coverage is not established.</p>:<div className="analytics-table analytics-loss-table" role="region" aria-label="Per-stream loss counters table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Streams with reported nonzero loss counters</caption><thead><tr><th scope="col">Stream</th>{coverageReasons.map(r=><th key={r} scope="col">{reasonLabels[r]}</th>)}</tr></thead><tbody>{rows.map(([id,row])=><tr key={id}><th scope="row">{id==='unknown'?'Unattributed / older counters':labels[id]??id.replaceAll('_',' ')}</th>{row!.map((n,i)=><td key={i}>{n.toLocaleString()}</td>)}</tr>)}</tbody></table></div>}
   <p className="small muted">Zero-only stream rows are omitted; counters saturate at 999,999,999. Different reason counts must not be added into one missing-measurement total.</p>
   <section className="analytics-buffer-evidence" aria-label="Reported buffer state"><h4>Reported buffer state</h4>
   <p className="small muted">Reported spool allocation {v.queue_allocated_kb.toLocaleString()} KiB · {v.adaptive_active===1?'Adaptive pressure deferral active':'Adaptive pressure deferral inactive at capture'}</p>
