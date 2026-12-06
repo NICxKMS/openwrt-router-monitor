@@ -15,8 +15,13 @@ it('loads only request metadata initially and fetches result on demand',async()=
  vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[completed]}:{result:{kind:'system',request_id:id,snapshot:{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:42}}});
  render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
  const view=await screen.findByRole('button',{name:'Inspect retained result'});
+ expect(screen.getByText(/Server receipt/)).toBeTruthy();
+ expect(document.body.textContent).not.toContain('Finished 30');
  expect(vi.mocked(ownerApi).mock.calls.every(c=>c[0]===path)).toBe(true);
  fireEvent.click(view);
+ await screen.findByText(/Selected retained result:/);
+ expect(document.body.textContent).toContain('Server receipt');
+ expect(document.body.textContent).not.toContain('Capture finished');
  const summary=await screen.findByText('Raw retained detail',{exact:true});
  expect(screen.queryByText(/"hardware_uptime_s": 42/)).toBeNull();
  expect(vi.mocked(ownerApi).mock.calls.some(c=>c[0]===path+'/'+id)).toBe(true);
@@ -24,6 +29,20 @@ it('loads only request metadata initially and fetches result on demand',async()=
  fireEvent.click(summary);
  await screen.findByText(/"hardware_uptime_s": 42/);
  expect(vi.mocked(ownerApi).mock.calls).toHaveLength(beforeDisclosure);
+});
+it('labels failed native diagnostic timestamp as server receipt, not actual capture end',async()=>{
+ const failed={...completed,status:'failed',failure_reason:'capture_unavailable'};
+ vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[failed]}:{result:{kind:'system',request_id:id,snapshot:{status:'unavailable_or_oversize'}}});
+ render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ const inspect=await screen.findByRole('button',{name:'Inspect retained result'});
+ expect(document.body.textContent).toContain('Server receipt');
+ expect(document.body.textContent).toContain('Capture failed');
+ fireEvent.click(inspect);
+ await screen.findByText('Snapshot unavailable or exceeded the safe capture limit.');
+ expect(document.body.textContent).toContain('Server receipt');
+ expect(document.body.textContent).not.toContain('Capture finished');
+ expect(document.body.textContent).not.toContain('Finished 30');
+ expect(screen.queryByRole('table',{name:'Cumulative interrupt counts'})).toBeNull();
 });
 it('retries the same request identity after an ambiguous failure',async()=>{
  const sent:unknown[]=[];
