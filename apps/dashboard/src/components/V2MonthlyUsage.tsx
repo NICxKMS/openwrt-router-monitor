@@ -92,7 +92,7 @@ function PeriodComparison({current,previous,currentDates,previousDates}:{current
  const max=values.reduce((m,v)=>v.total!==null&&BigInt(v.total)>m?BigInt(v.total):m,0n);
  return <section className="monitor-period-comparison analytics-period" aria-label="Reported usage comparison">
   <div className="analytics-heading"><h3>Compare periods</h3><span className="analytics-count">Recorded bytes only · common maximum {max>0n?displayUsage(String(max)):'0 B'}</span></div>
-  <div className="analytics-legend analytics-direction-legend"><span>Download</span><span>Upload</span><span className="analytics-zero-key">Zero total</span><span className="analytics-missing-key">Unknown total</span></div>
+  <div className="analytics-legend analytics-direction-legend"><span data-direction="rx">Download</span><span data-direction="tx">Upload</span><span className="analytics-zero-key">Zero total</span><span className="analytics-missing-key">Unknown total</span></div>
   {values.map(v=>{
    const widths=periodWidths(v.usage.rx_bytes_exact,v.usage.tx_bytes_exact,max);
    const belowScale=widths?.some((width,i)=>width===0&&BigInt((i===0?v.usage.rx_bytes_exact:v.usage.tx_bytes_exact)!)>0n);
