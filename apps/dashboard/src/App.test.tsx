@@ -56,3 +56,14 @@ it.each(['light','dark'] as const)('honors saved %s theme before workspace authe
   expect(document.documentElement.dataset.theme).toBe(theme);
  }finally{localStorage.removeItem('nicx-v2:theme');delete document.documentElement.dataset.theme;}
 });
+
+it('keeps sign-in fields explicitly associated and does not autofocus before user interaction',async()=>{
+ render(<App/>);
+ const email=await screen.findByLabelText('Email address');
+ const password=screen.getByLabelText('Password');
+ expect(screen.getByRole('heading',{level:1,name:'Sign in'})).toBeTruthy();
+ expect(document.activeElement).not.toBe(email);
+ expect(password.closest('label')).toBeNull();
+ expect(document.querySelector('label[for="'+password.id+'"]')?.textContent).toBe('Password');
+ expect(auth.signInWithPassword).not.toHaveBeenCalled();
+});

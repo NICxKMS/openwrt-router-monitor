@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { ArrowRight, ShieldCheck, Eye, EyeOff, LoaderCircle } from 'lucide-react';
 import { configured, db } from './lib/client';
@@ -31,7 +31,7 @@ function AuthFrame({children}:{children:React.ReactNode}) {
 }
 
 function AuthLoading({message}:{message:string}) {
-  return <AuthFrame><div role="status" className="ui04-auth-loading"><LoaderCircle size={22} className="pending-spin" aria-hidden="true"/><h1>{message}</h1><p className="muted">Your router data will appear when the workspace is ready.</p></div></AuthFrame>;
+  return <AuthFrame><div className="ui04-auth-loading"><h1>Router workspace</h1><p role="status" className="ui04-auth-phase"><LoaderCircle size={18} className="pending-spin" aria-hidden="true"/>{message}</p></div></AuthFrame>;
 }
 
 function SessionApp() {
@@ -71,11 +71,11 @@ function SessionApp() {
 
   if (!configured) return <Setup />;
   if (loading) {
-    return <AuthLoading message="Restoring session…"/>;
+    return <AuthLoading message="Checking your session…"/>;
   }
   if (!session) return <Login initialError={error} />;
   return (
-    <ActionProvider key={session.user.id}><PageBoundary workspace><Suspense fallback={<AuthLoading message="Loading your workspace…"/>}><AuthenticatedWorkspace session={session}/></Suspense></PageBoundary></ActionProvider>
+    <ActionProvider key={session.user.id}><PageBoundary workspace><Suspense fallback={<AuthLoading message="Opening your workspace…"/>}><AuthenticatedWorkspace session={session}/></Suspense></PageBoundary></ActionProvider>
   );
 }
 
@@ -83,9 +83,9 @@ function Setup() {
   return (
     <AuthFrame>
         <p className="eyebrow">Configuration required</p>
-        <h1>Connect your Supabase project.</h1>
-        <p className="muted">Configure the environment variables below before signing in. No demo metrics or simulated routers are bundled.</p>
-        <ol className="setup-list">
+        <h1>Workspace configuration required</h1>
+        <p className="muted">This dashboard is not configured for sign-in. Ask the installation administrator to complete setup.</p>
+        <details className="ui04-disclosure"><summary>Administrator setup details</summary><ol className="setup-list">
           <li>
             Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> using the browser-safe project key.
           </li>
@@ -94,12 +94,13 @@ function Setup() {
           </li>
           <li>Create your owner account in Supabase Auth, then rebuild the dashboard.</li>
         </ol>
-        <Notice>Only the publishable or anon key belongs in this dashboard. The service-role key remains in the Worker.</Notice>
+        <Notice>Only the publishable or anon key belongs in this dashboard. The service-role key remains in the Worker.</Notice></details>
     </AuthFrame>
   );
 }
 
 function Login({ initialError }: { initialError: string }) {
+  const fieldId = useId();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -109,8 +110,8 @@ function Login({ initialError }: { initialError: string }) {
   return (
     <AuthFrame>
         <div className="auth-intro">
-          <h1>Sign in to your router workspace</h1>
-          <p className="muted">Monitor your OpenWrt devices, investigate incidents and manage access.</p>
+          <h1>Sign in</h1>
+          <p className="muted">Use your administrator-provisioned account to open your router workspace.</p>
         </div>
         <ActionForm
           className="stack"
@@ -128,21 +129,21 @@ function Login({ initialError }: { initialError: string }) {
             }
           }}
         >
-          <label>
-            Email address
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus />
-          </label>
-          <label>
-            Password
-            <span className="password-control"><Input
+          <div className="ui04-auth-field">
+            <label htmlFor={fieldId+'-email'}>Email address</label>
+            <Input id={fieldId+'-email'} type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required />
+          </div>
+          <div className="ui04-auth-field">
+            <label htmlFor={fieldId+'-password'}>Password</label>
+            <span className="password-control"><Input id={fieldId+'-password'}
               type={showPassword ? 'text' : 'password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
               required
               minLength={8}
-            /><button type="button" className="password-toggle" aria-label={showPassword?'Hide password':'Show password'} aria-pressed={showPassword} onClick={()=>setShowPassword(v=>!v)}>{showPassword?<EyeOff size={18}/>:<Eye size={18}/>}</button></span>
-          </label>
+            /><button type="button" className="password-toggle" aria-label={showPassword?'Hide password':'Show password'} aria-pressed={showPassword} onClick={()=>setShowPassword(v=>!v)}>{showPassword?<EyeOff size={18} aria-hidden="true"/>:<Eye size={18} aria-hidden="true"/>}</button></span>
+          </div>
           {initialError && (
             <p role="alert" className="notice danger">
               {initialError}
