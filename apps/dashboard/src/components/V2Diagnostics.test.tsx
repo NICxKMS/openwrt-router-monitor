@@ -113,4 +113,9 @@ it('groups exact counter rows by the validated source tuple without merging thei
  expect(table.textContent).toContain('18446744073709551615');
  expect(table.querySelector('tbody')?.textContent).toContain('0');
  expect(container.querySelectorAll('.ui04-counter-group')).toHaveLength(2);
+ expect(screen.getAllByText('Source measurements unavailable; reason unknown.')).toHaveLength(2);
+ expect(screen.getByText('Scroll sideways when needed to see all counter columns.')).toBeTruthy();
+ expect(screen.getByRole('region',{name:'rx_ring_stats counters scroll area'}).classList.contains('ui04-diagnostic-counter-scroll')).toBe(true);
+ expect(screen.getByRole('region',{name:'rx_ring_stats counters scroll area'}).getAttribute('tabindex')).toBe('0');
+
 });
