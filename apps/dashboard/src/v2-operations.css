@@ -301,3 +301,6 @@
 .v2-workspace .ops-package-table table {width:100%}
 .v2-workspace .ops-package-table caption {text-align:start}
 .v2-workspace .ops-package-table :is(th,td) {overflow-wrap:normal;word-break:normal;min-width:12ch}
+
+/* Unavailable is evidence state, not a large numeric headline. */
+.v2-workspace .product-vital strong[data-unavailable=true] {font-size:1rem;letter-spacing:normal;color:var(--muted)}
