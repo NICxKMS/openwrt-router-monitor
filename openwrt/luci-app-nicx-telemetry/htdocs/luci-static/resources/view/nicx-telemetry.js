@@ -332,7 +332,9 @@ function makeStatusPanel(initial,config) {
             else if(q<limit&&ratio>=99.95)percent=_('Less than 100%');
             else if(q>limit&&ratio<100.05)percent=_('More than 100%');
             bar.value=Math.min(100,ratio);
-            set(barLabel,_('%s of spool allocation limit used; pending count not inferred').format(percent));
+            set(barLabel,_('%s of spool allocation limit used; pending count not inferred').format(percent)+
+                (q/limit>=0.8?' '+_('Allocation is at least 80% of the limit.'):''));
+
         }else set(barLabel,_('Spool allocation unavailable'));
     }
     update(initial);
@@ -806,6 +808,7 @@ return view.extend({
         var currentStatus=data[1], observedAt=performance.now(), needsFreshStatus=false;
         function displayedStatus(){return agedStatus(currentStatus,observedAt,performance.now());}
         var dashboard,connectionDashboard,originText,identityText,channelText,targetText,destinationIdentity,connectionHint,recovery,setup;
+        var recoveryInitialized=false;
         function target(){return needsFreshStatus?null:releaseTarget(currentStatus);}
         function destination(feedback,allowBinding){
             var t=target(), saved=uci.get('nicx-telemetry','main','endpoint')||'';
@@ -1081,8 +1084,8 @@ return view.extend({
                 if(generation!==statusGeneration)return;
                 if(!result||typeof result.running!=='boolean')throw Error('status unavailable');
                 config.enabled=uci.get('nicx-telemetry','main','enabled');
-                currentStatus=result;observedAt=performance.now();needsFreshStatus=false;health.update(result);updateConnection();syncActions();
-            }).catch(function(){if(generation===statusGeneration){currentStatus=null;health.unavailable();updateConnection();syncActions();}}).finally(function(){refreshPending=null;});
+                currentStatus=result;observedAt=performance.now();needsFreshStatus=false;health.update(result);updateConnection();updateSupport();syncActions();
+            }).catch(function(){if(generation===statusGeneration){currentStatus=null;health.unavailable();updateConnection();updateSupport();syncActions();}}).finally(function(){refreshPending=null;});
             return refreshPending;
         }
         function refreshDisplay(){
@@ -1119,7 +1122,8 @@ return view.extend({
                 if(t){link.setAttribute('href',t.origin);link.hidden=false;}
                 else {link.removeAttribute('href');link.hidden=true;}
             });
-            setup.hidden=configured();if(!configured())recovery.open=true;
+            setup.hidden=configured();
+            if(!recoveryInitialized){recovery.open=!configured();recoveryInitialized=true;}
             enrollButton.textContent=configured()?_('Re-enroll router (new identity)'):_('Enroll router');
             connectionHint.textContent=staleConfig()?_('Fresh V2 configuration required. Follow the documented fresh-install procedure; no legacy settings are converted.'):
                 !t||t.state==='unknown'||t.state==='invalid_config'?_('Package destination unavailable or invalid. Refresh status; do not transfer credentials.'):
@@ -1128,7 +1132,23 @@ return view.extend({
                 origin!==t.origin?_('Saved connection does not match the package target. Do not upload or reuse its credential.'):
                 _('Saved destination matches the package target. Check Status for actual upload health; this is not proof of migration readiness.');
         }
-        var diagnostic=E('section',{'class':'cbi-section nicx-section'},[E('h3',{},_('Requested snapshots')),E('p',{'class':'cbi-value-description'},_('For V2, enable Allow requested snapshots and Allow V2 dashboard diagnostic requests in Privacy & diagnostics, Save & Apply, restart telemetry, and request a snapshot from the dashboard Diagnostics page.')),E('p',{'class':'nicx-muted'},_('Snapshots are optional and limited to supported read-only data. Local consent does not itself request or upload a snapshot.'))]);
+        var supportFacts={};
+        var supportReadouts=E('dl',{'class':'nicx-status-grid nicx-independent-readouts'},[
+            ['local',_('Saved local snapshot consent')],['dashboard',_('Saved dashboard-request opt-in')],['agent',_('Reported agent process')],['configuration',_('Saved configuration version')]
+        ].map(function(row){
+            supportFacts[row[0]]=E('dd',{},'—');
+            return E('div',{'class':'nicx-status-cell'},[E('dt',{},row[1]),supportFacts[row[0]]]);
+        }));
+        function updateSupport(){
+            function permission(key){var v=uci.get('nicx-telemetry','main',key);return v==='1'?_('Enabled in saved settings'):v==='0'?_('Disabled in saved settings'):_('Not reported');}
+            var s=currentStatus&&!needsFreshStatus?displayedStatus():null;
+            var native=s&&s.protocol_version===2&&(s.native===true||stoppedV2Status(s));
+            var values={local:permission('diagnostics_enabled'),dashboard:permission('v2_remote_diagnostics'),
+                agent:native&&typeof s.running==='boolean'?(s.running?_('Reported running'):_('Reported stopped')):_('Unconfirmed'),
+                configuration:staleConfig()?_('Fresh V2 configuration required'):_('V2')};
+            Object.keys(values).forEach(function(key){if(supportFacts[key].textContent!==values[key])supportFacts[key].textContent=values[key];});
+        }
+        var diagnostic=E('section',{'class':'cbi-section nicx-section'},[E('h3',{},_('Requested snapshots')),E('p',{'class':'nicx-muted'},_('Saved local prerequisites are not proof of an applied policy or dashboard permission.')),supportReadouts,E('p',{'class':'cbi-value-description'},_('For V2, enable Allow requested snapshots and Allow V2 dashboard diagnostic requests in Privacy & diagnostics, Save & Apply, restart telemetry, and request a snapshot from the dashboard Diagnostics page.')),E('p',{'class':'nicx-muted'},_('Snapshots are optional and limited to supported read-only data. Local consent does not itself request or upload a snapshot.'))]);
         return m.render().then(function(node){
             dashboard=E('a',{'class':'cbi-button cbi-button-positive nicx-dashboard-link','target':'_blank','rel':'noopener noreferrer'},_('Open monitoring dashboard'));
             var refreshButton=E('button',{'class':'cbi-button','type':'button','click':function(){refreshButton.disabled=true;return refreshStatus().finally(function(){refreshButton.disabled=false;});}},_('Refresh status'));
@@ -1136,47 +1156,16 @@ return view.extend({
             var settingsShortcut=E('button',{'type':'button','class':'cbi-button','click':function(){select(2);buttons[2].focus();}},_('Open collection settings'));
             health.actions.appendChild(E('section',{'class':'nicx-toolbar','aria-label':_('Monitoring actions')},[dashboard,refreshButton]));
             var overview=E('div',{'class':'nicx-view'},[health.node]);
-            // Keep native CBI field containers in place; group by registry identity,
-            // not by the position of potentially hidden native children.
-            scheduleRows.forEach(function(row){
-                var name=row[0],prefix='v2_'+name+'_';
-                var first=node.querySelector('[data-name="'+prefix+'enabled"]');
-                if(!first)return;
-                var names={cpu:_('CPU'),wifi:_('Wi-Fi'),sqm:_('SQM'),cake_tins:_('CAKE tins'),process_cpu:_('Process CPU')};
-                var caption=E('h4',{'class':'nicx-stream-heading'},names[name]||_(name.replace(/_/g,' ')));
-                first.parentNode.insertBefore(caption,first);
-                var mode=E('p',{'class':'nicx-stream-mode'},'');
-                first.parentNode.insertBefore(mode,first);
-                function describeDraft(){
-                    function value(suffix){
-                        var options=m.lookupOption(prefix+suffix,'main');
-                        return options&&options[0]&&typeof options[0].formvalue==='function'?options[0].formvalue('main'):null;
-                    }
-                    var points=value('points'),sample=value('sample'),publish=value('publish');
-                    var count=scheduleInteger(points,0,720,0);
-                    function described(raw,min,max,fallback){
-                        var n=scheduleInteger(raw,min,max,fallback);
-                        if(!Number.isInteger(n))return _('Invalid');
-                        return raw==null||raw===''?_('%s (compiled default)').format(n):_('%s (explicit)').format(n);
-                    }
-                    var enabled=value('enabled');
-                    var text=(String(enabled)==='0'?_('Draft disabled')+' · ':'')+
-                        (Number.isInteger(count)?count>0?_('Draft count mode'):_('Draft interval mode'):_('Invalid draft count'))+' · '+
-                        _('Sample s: %s').format(described(sample,row[3],row[4],row[1]))+' · '+_('Window s: %s').format(described(publish,15,3600,row[2]))+' · '+_('Points: %s').format(described(points,0));
-                    if(mode.textContent!==text)mode.textContent=text;
-                }
-                // Read display state only; native widgets retain their own validation and save lifecycle.
-                ['enabled','sample','publish','points'].forEach(function(key){
-                    var field=node.querySelector('[data-name="'+prefix+key+'"]');
-                    if(field){field.addEventListener('input',describeDraft);field.addEventListener('change',describeDraft);}
-                });
-                describeDraft();
-                caption._nicxDescribeDraft=describeDraft;
-            });
             // Keep one native form mounted across views: all unsaved tab values survive in-page navigation.
             var estimateShortcut=E('button',{'type':'button','class':'cbi-button','click':function(){
                 var heading=schedulePreview.querySelector('h3');
-                if(heading)heading.focus();
+                if(heading){
+                    var header=document.querySelector('body > header');
+                    if(header&&['sticky','fixed'].indexOf(getComputedStyle(header).position)>=0)
+                        heading.style.scrollMarginBlockStart=(Math.ceil(header.getBoundingClientRect().height)+12)+'px';
+                    heading.focus({preventScroll:true});
+                    heading.scrollIntoView({block:'start'});
+                }
             }},_('Schedule presets & workload estimate'));
             var estimateJump=E('div',{'class':'nicx-toolbar'},[estimateShortcut]);
             var settings=E('div',{'class':'nicx-view nicx-settings'},[estimateJump,node,schedulePreview]);
@@ -1184,14 +1173,6 @@ return view.extend({
             function scheduleTools(tab){
                 var relevant=tab==='cadence'||/^v2(?:core|network|system)$/.test(tab);
                 schedulePreview.hidden=!relevant;estimateJump.hidden=!relevant;
-            }
-            var nativePanes=Array.from(node.querySelectorAll('[data-tab]:not(li)'));
-            if(nativePanes.length){
-                var active=nativePanes.find(function(pane){return pane.getAttribute('data-tab-active')==='true';});
-                scheduleTools(active?active.getAttribute('data-tab'):'connection');
-                nativePanes.forEach(function(pane){
-                    pane.addEventListener('cbi-tab-active',function(){scheduleTools(pane.getAttribute('data-tab'));});
-                });
             }
             originText=E('dd',{},'');identityText=E('dd',{},'');channelText=E('dd',{},'');targetText=E('dd',{},'');destinationIdentity=E('dd',{},'');connectionHint=E('p',{'class':'nicx-muted'},'');
             setup=E('section',{'class':'nicx-setup','aria-label':_('Connect this router')},[
@@ -1217,12 +1198,22 @@ return view.extend({
                 ]),E('details',{'class':'nicx-details'},[E('summary',{},_('Advanced: replace or recover a predecessor scope')),E('p',{'class':'nicx-muted'},_('Available only for a saved V2 connection with telemetry disabled. Disable telemetry in Collection & privacy and Save & Apply first. Routine credential repair does not retire a scope. Keep the predecessor ID for interrupted recovery.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[successorButton,successorFeedback]),E('div',{'class':'nicx-action'},[successorRecoveryButton,successorRecoveryFeedback])])])]);
             var connection=E('div',{'class':'nicx-view nicx-connection'},[E('section',{'class':'nicx-section'},[
                 E('h3',{},_('Saved cloud connection')),connectionHint,E('div',{'class':'nicx-toolbar'},[connectionDashboard,settingsShortcut]),
-                E('dl',{'class':'nicx-status-grid nicx-identity-grid'},[E('div',{'class':'nicx-status-cell nicx-identity-value'},[E('dt',{},_('Cloud origin')),originText]),E('div',{'class':'nicx-status-cell nicx-identity-value'},[E('dt',{},_('Device identity')),identityText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Package channel')),channelText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Selected environment')),targetText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Destination identity check')),destinationIdentity])]),E('div',{'class':'nicx-connection-test'},[testAction.row]),setup,
+                E('dl',{'class':'nicx-status-grid nicx-identity-grid'},[
+                    E('div',{'class':'nicx-status-cell nicx-identity-value'},[E('dt',{},_('Cloud origin')),originText]),
+                    E('div',{'class':'nicx-status-cell nicx-identity-value'},[E('dt',{},_('Device identity')),identityText])]),
+                E('h4',{'class':'nicx-evidence-heading'},_('Package-selected destination')),
+                E('dl',{'class':'nicx-status-grid nicx-identity-grid'},[
+                    E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Package channel')),channelText]),
+                    E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Selected environment')),targetText])]),
+                E('h4',{'class':'nicx-evidence-heading'},_('Observed verification')),
+                E('dl',{'class':'nicx-status-grid nicx-identity-grid'},[
+                    E('div',{'class':'nicx-status-cell nicx-identity-value'},[E('dt',{},_('Destination identity check')),destinationIdentity])]),
+                E('div',{'class':'nicx-connection-test'},[E('p',{'class':'nicx-muted'},_('The saved-connection test checks HTTPS and device authentication, not delivery of monitoring records.')),testAction.row]),setup,
                 E('p',{'class':'nicx-save-note'},_('Enrollment and credential replacement write immediately. Save & Apply is for collection settings.')),recovery
             ])]);
             updateConnection();
             var diagnostics=E('div',{'class':'nicx-view nicx-support'},[diagnostic,E('section',{'class':'nicx-section'},[E('h3',{},_('Service recovery')),E('p',{'class':'nicx-muted'},_('Restart only telemetry using saved settings; networking is not restarted.')),restartAction.row])]);
-            var draftNote=E('p',{'class':'nicx-draft-context'},'');
+            var draftNote=E('p',{'class':'nicx-draft-context','role':'status'},'');
             function showDraftContext(){
                 showTemplateSummary();showEstimateState();
                 node.querySelectorAll('.nicx-stream-heading').forEach(function(heading){heading._nicxDescribeDraft();});
@@ -1238,11 +1229,70 @@ return view.extend({
             uplinks.node.addEventListener('change',showDraftContext);
             var panels=[overview,connection,settings,diagnostics,accounting],buttons=[];
             panels.forEach(function(panel,index){panel.id='nicx-view-'+index;panel.setAttribute('role','region');});
-            function select(index){panels.forEach(function(panel,i){panel.hidden=i!==index;buttons[i].setAttribute('aria-current',i===index?'page':'false');});if(index===1&&originText&&!busy)updateConnection();refreshDisplay();showDraftContext();}
+            function select(index){panels.forEach(function(panel,i){panel.hidden=i!==index;buttons[i].setAttribute('aria-current',i===index?'page':'false');});if(index===1&&originText&&!busy)updateConnection();refreshDisplay();if(index===3)updateSupport();showDraftContext();}
             var nav=E('nav',{'class':'nicx-nav','aria-label':_('Monitoring sections')},[_('Status'),_('Connection'),_('Collection & privacy'),_('Support'),_('Accounting')].map(function(label,index){
                 panels[index].setAttribute('aria-label',label);
                 var button=E('button',{'type':'button','class':'cbi-button','aria-label':label,'aria-controls':'nicx-view-'+index,'click':function(){select(index);}},label);buttons.push(button);return button;
             }));
+            function decorateNativeMap(){
+                // Keep native CBI field containers in place; group by registry identity,
+                // not by the position of potentially hidden native children.
+                scheduleRows.forEach(function(row){
+                    var name=row[0],prefix='v2_'+name+'_';
+                    var first=node.querySelector('[data-name="'+prefix+'enabled"]');
+                    if(!first||first.previousElementSibling&&first.previousElementSibling.classList.contains('nicx-stream-mode'))return;
+                    var names={cpu:_('CPU'),wifi:_('Wi-Fi'),sqm:_('SQM'),cake_tins:_('CAKE tins'),process_cpu:_('Process CPU')};
+                    var caption=E('h4',{'class':'nicx-stream-heading'},names[name]||_(name.replace(/_/g,' ')));
+                    first.parentNode.insertBefore(caption,first);
+                    var mode=E('p',{'class':'nicx-stream-mode'},'');
+                    first.parentNode.insertBefore(mode,first);
+                    function describeDraft(){
+                        function value(suffix){
+                            var options=m.lookupOption(prefix+suffix,'main');
+                            return options&&options[0]&&typeof options[0].formvalue==='function'?options[0].formvalue('main'):null;
+                        }
+                        var points=value('points'),sample=value('sample'),publish=value('publish');
+                        var count=scheduleInteger(points,0,720,0);
+                        function described(raw,min,max,fallback){
+                            var n=scheduleInteger(raw,min,max,fallback);
+                            if(!Number.isInteger(n))return _('Invalid');
+                            return raw==null||raw===''?_('%s (compiled default)').format(n):_('%s (explicit)').format(n);
+                        }
+                        var enabled=value('enabled');
+                        var text=(String(enabled)==='0'?_('Draft disabled')+' · ':'')+
+                            (Number.isInteger(count)?count>0?_('Draft count mode'):_('Draft interval mode'):_('Invalid draft count'))+' · '+
+                            _('Sample s: %s').format(described(sample,row[3],row[4],row[1]))+' · '+_('Window s: %s').format(described(publish,15,3600,row[2]))+' · '+_('Points: %s').format(described(points,0));
+                        if(mode.textContent!==text)mode.textContent=text;
+                    }
+                    // Read display state only; native widgets retain their own validation and save lifecycle.
+                    ['enabled','sample','publish','points'].forEach(function(key){
+                        var field=node.querySelector('[data-name="'+prefix+key+'"]');
+                        if(field){field.addEventListener('input',describeDraft);field.addEventListener('change',describeDraft);}
+                    });
+                    describeDraft();
+                    caption._nicxDescribeDraft=describeDraft;
+                });
+                var nativePanes=Array.from(node.querySelectorAll('[data-tab]:not(li)'));
+                if(nativePanes.length){
+                    var active=nativePanes.find(function(pane){return pane.getAttribute('data-tab-active')==='true';});
+                    scheduleTools(active?active.getAttribute('data-tab'):'connection');
+                    nativePanes.forEach(function(pane){
+                        if(!pane._nicxScheduleTools){
+                            pane._nicxScheduleTools=true;
+                            pane.addEventListener('cbi-tab-active',function(){scheduleTools(pane.getAttribute('data-tab'));});
+                        }
+                    });
+                }
+                showDraftContext();
+            }
+            // Native Map.renderContents replaces its children on Save and Reset.
+            // Observe only the root child list, so no changes to native save/parse
+            // handling, no polling, and no observer callbacks for input edits.
+            decorateNativeMap();
+            if(typeof MutationObserver!=='undefined'&&node.nodeType===1){
+                var mapPresentation=new MutationObserver(decorateNativeMap);
+                mapPresentation.observe(node,{childList:true});
+            }
             select(0);
             return E('div', {'class':'nicx-monitor'}, [
                 E('link', {'rel':'stylesheet','href':L.resource('nicx-telemetry.css')}),

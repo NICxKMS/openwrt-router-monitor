@@ -207,6 +207,20 @@ async function main(){
   await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Collection & privacy',exact:true}).click();
   await formNav.getByRole('button',{name:'Core schedules'}).click();
   await page.getByRole('textbox',{name:'cpu — sample seconds',exact:true}).waitFor();
+  await page.evaluate(async()=>{
+   window.fixture.saved.device_id='';window.fixture.saved.enabled='0';
+   window.fixture.status={running:false,protocol_version:2,native:true,enrolled:false,release_channel:'stable',target_environment:'production',expected_origin:'https://router.nicx.me',channel_state:'needs_binding'};
+   await window.fixture.render();
+  });
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
+  const disclosure=page.getByText('Enrollment and credential recovery',{exact:true});
+  assert.equal(await disclosure.evaluate(el=>el.parentElement.open),true);
+  await disclosure.click();
+  assert.equal(await disclosure.evaluate(el=>el.parentElement.open),false);
+  await nav.getByRole('button',{name:'Status',exact:true}).click();
+  await page.getByRole('button',{name:'Refresh status'}).click();
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
+  assert.equal(await disclosure.evaluate(el=>el.parentElement.open),false);
   assert.deepEqual(errors,[]);
   console.log(name+': layout, native health/maintenance, visibility refresh, draft preservation, V2 consent, absent legacy snapshot RPC, RPC failure/recovery and read-only checks passed');
   await page.close();
@@ -272,6 +286,9 @@ for(const width of sizes)for(const dark of [false,true]){
  await nav.getByRole('button',{name:'Connection'}).click();
  await page.getByText('Enrollment and credential recovery',{exact:true}).click();
  await shot('connection');
+ assert.equal(await page.getByRole('heading',{name:'Package-selected destination'}).count(),1);
+ assert.equal(await page.getByRole('heading',{name:'Observed verification'}).count(),1);
+ assert.equal(await page.locator('.nicx-connection-test .nicx-action p[role=status]').evaluate(el=>getComputedStyle(el).display!=='none'),true);
  await nav.getByRole('button',{name:'Collection & privacy'}).click();
  await shot('settings');
  if(width===320){
@@ -281,7 +298,21 @@ for(const width of sizes)for(const dark of [false,true]){
  for(const label of ['Collection','Core schedules','Network schedules','System schedules','Privacy & diagnostics','Reachability','Service statistics']){
   await page.locator('.cbi-tabmenu').getByText(label,{exact:true}).click();
   await shot('settings-'+label.toLowerCase().replace(/[^a-z]+/g,'-'));
-  if(label==='Core schedules'){assert.equal(await page.locator('[data-tab="v2core"][data-tab-active="true"] .nicx-stream-heading').count(),5);assert.equal(await page.locator('[data-tab^="v2"][data-tab-active="true"] .nicx-stream-heading').count(),5);assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),true);const cpu=page.locator('[data-name=v2_cpu_sample] input'); assert.equal(await cpu.isEnabled(),true);await cpu.fill('20'); await page.locator('.cbi-tabmenu').getByText('Network schedules',{exact:true}).click();await page.locator('.cbi-tabmenu').getByText('Core schedules',{exact:true}).click();assert.equal(await cpu.inputValue(),'20');await cpu.fill('10');}
+  if(label==='Core schedules'){
+   await page.getByRole('button',{name:'Schedule presets & workload estimate'}).click();
+   const landing=await page.evaluate(()=>{
+    const el=document.activeElement,header=document.querySelector('body > header');
+    return {text:el.textContent,top:el.getBoundingClientRect().top,bottom:header.getBoundingClientRect().bottom};
+   });
+   assert.equal(landing.text,'V2 schedule estimate');
+   assert.ok(landing.top>=landing.bottom-1,tag+' focused estimate must clear native header');
+   assert.equal(await page.locator('[data-tab="v2core"][data-tab-active="true"] .nicx-stream-heading').count(),5);assert.equal(await page.locator('[data-tab^="v2"][data-tab-active="true"] .nicx-stream-heading').count(),5);assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),true);const cpu=page.locator('[data-name=v2_cpu_sample] input'); assert.equal(await cpu.isEnabled(),true);await cpu.fill('20'); await page.locator('.cbi-tabmenu').getByText('Network schedules',{exact:true}).click();await page.locator('.cbi-tabmenu').getByText('Core schedules',{exact:true}).click();assert.equal(await cpu.inputValue(),'20');await cpu.fill('20');
+   await page.getByRole('button',{name:'Reset',exact:true}).click();
+   await page.waitForFunction(()=>document.querySelectorAll('[data-tab="v2core"][data-tab-active="true"] .nicx-stream-heading').length===5&&document.querySelector('[data-name=v2_cpu_sample] input').value==='10');
+   assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),true);
+   assert.equal(await page.locator('.nicx-stream-heading').count(),17);
+   assert.equal(await cpu.inputValue(),'10');
+  }
   if(label==='Privacy & diagnostics'){assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),false);assert.equal(await page.locator('#nicx-uplink-mapping').isVisible(),false);const log=page.locator('[data-name=logs_enabled] input');assert.equal(await log.isEnabled(),true);assert.equal(await log.isChecked(),false);assert.equal(await page.locator('[data-name=log_severity]').isVisible(),false);await log.check();assert.equal(await page.locator('[data-name=log_severity]').isVisible(),true);await log.uncheck();}
  }
  await nav.getByRole('button',{name:'Accounting'}).click();
@@ -290,6 +321,8 @@ for(const width of sizes)for(const dark of [false,true]){
  await shot('accounting');
  await nav.getByRole('button',{name:'Support'}).click();
  await shot('support');
+ assert.match(await page.locator('.nicx-support').innerText(),/Saved local snapshot consent[\s\S]*Disabled in saved settings/);
+ assert.match(await page.locator('.nicx-support').innerText(),/Saved dashboard-request opt-in[\s\S]*Disabled in saved settings/);
  assert.deepEqual(errors,[]);assert.deepEqual(rejected,[]);
  console.log(tag+' real LuCI form + Bootstrap theme PASS');
  await page.close();

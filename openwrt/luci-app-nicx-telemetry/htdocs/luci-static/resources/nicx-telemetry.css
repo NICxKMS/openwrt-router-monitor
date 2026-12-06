@@ -60,7 +60,9 @@
 }
 .nicx-monitor .nicx-action { min-width: 0; }
 .nicx-monitor .nicx-action p { margin: .45rem 0 0; }
-.nicx-monitor .nicx-action p:empty { display: none; }
+.nicx-monitor .nicx-action p:empty:not([role=status]) { display: none; }
+/* Keep the empty polite status node in the accessibility tree before its first update. */
+.nicx-monitor .nicx-action p[role=status]:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; padding: 0; }
 .nicx-monitor .nicx-dashboard-link { font-weight: 650; }
 .nicx-monitor .nicx-status-grid {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
@@ -89,15 +91,16 @@
 .nicx-monitor .nicx-details[open] > summary { margin-bottom: .4rem; }
 .nicx-monitor .nicx-request-id, .nicx-monitor code { white-space: normal; overflow-wrap: anywhere; }
 .nicx-monitor .nicx-request-id { user-select: all; }
-.nicx-monitor .nicx-setup, .nicx-monitor .nicx-save-note, .nicx-monitor .nicx-snapshot-result {
+.nicx-monitor .nicx-setup, .nicx-monitor .nicx-snapshot-result {
     border-inline-start: 3px solid var(--nicx-accent); padding: .8rem 1rem; margin: .85rem 0 1.25rem;
     background: var(--nicx-soft);
 }
-.nicx-monitor .nicx-setup-paths { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1rem; margin: 1rem 0; }
-.nicx-monitor .nicx-setup-paths > div { min-width: 0; padding: .75rem 0; border-block-start: 1px solid var(--nicx-line); }
+.nicx-monitor .nicx-save-note { margin: .75rem 0; font-size: .9375rem; }
+.nicx-monitor .nicx-setup-paths { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1rem; margin: .65rem 0; }
+.nicx-monitor .nicx-setup-paths > div { min-width: 0; padding: .5rem 0; border-block-start: 1px solid var(--nicx-line); }
 .nicx-monitor .nicx-setup-paths strong { display: block; margin-bottom: .25rem; }
 .nicx-monitor .nicx-setup-paths p { margin: 0; }
-.nicx-monitor .nicx-recovery-group { border-top: 1px solid var(--nicx-line); padding: 1rem 0 0; margin: 1rem 0; }
+.nicx-monitor .nicx-recovery-group { border-top: 1px solid var(--nicx-line); padding: .75rem 0 0; margin: .75rem 0; }
 .nicx-monitor .nicx-recovery-group .nicx-action-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap: 1rem; }
 .nicx-monitor .nicx-recovery-group .nicx-action { border-inline-start: 2px solid var(--nicx-line); padding-inline-start: .75rem; }
 .nicx-monitor .nicx-recovery-group .nicx-action .cbi-button { width: 100%; }
@@ -161,7 +164,10 @@
 
 /* Identity values are long identifiers, not large gauges. */
 .nicx-monitor .nicx-identity-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
-.nicx-monitor .nicx-identity-grid .nicx-status-cell { padding-right: 1rem; }
+.nicx-monitor .nicx-identity-grid .nicx-status-cell { padding-inline-end: .75rem; }
+.nicx-monitor .nicx-identity-grid .nicx-identity-value { grid-column: 1/-1; }
+.nicx-monitor .nicx-evidence-heading { margin: .9rem 0 .15rem; }
+.nicx-monitor .nicx-connection-test { margin-block: .75rem; }
 .nicx-monitor .nicx-identity-value dd { font-size: .95rem; font-weight: 550; user-select: all; }
 .nicx-monitor .nicx-new-identity { border-inline-start: 3px solid var(--nicx-warn); padding-inline-start: .85rem; }
 .nicx-monitor .nicx-new-identity .nicx-action { border: 0; padding: 0; }
