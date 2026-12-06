@@ -144,3 +144,37 @@ it('explains missing core rollup measures independently of measured zero and ret
   view.unmount();
  }
 });
+
+
+it('explains raw rich-source history without hiding native partial detail or claiming zero, then charts measured hourly PSI',async()=>{
+ // Raw status/values mirror UI03 exact source→owner SQL softnet #7 unavailable
+ // and #8 partial (independent fixtures); the hour bucket mirrors measured
+ // pressure PSI 2.2/0.12 in another exact independent source witness.
+ const from='2026-12-01T09:00:00Z',to='2026-12-01T11:00:00Z';
+ const rawRows=[
+  {producer_key:'7',seq:1,effective_at:'2026-12-01T09:15:00Z',clock_quality:1,status:3,values:null},
+  {producer_key:'8',seq:1,effective_at:'2026-12-01T09:16:00Z',clock_quality:1,status:2,values:null}
+ ];
+ const hourly=[{bucket:'2026-12-01T09:00:00Z',bucket_end:'2026-12-01T10:00:00Z',
+  mean:2.2,count:1,secondary_mean:0.12,secondary_count:1,sample_count:1,valid_status_count:0}];
+ rpc.mockImplementation((name:string)=>({abortSignal:()=>Promise.resolve({data:{revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows:name==='raw_history'?rawRows:hourly},error:null})}));
+ const view=render(<V2History id="fixture-device" initial={{page:'History',stream:'pressure',tier:'raw',range:{from,to}}}/>);
+ const note=await screen.findByRole('note');
+ expect(note.textContent).toContain('does not return chart-ready scalar values');
+ expect(note.textContent).toContain('No raw chart does not establish zero');
+ const table=await screen.findByRole('table');
+ expect(table.textContent).toContain('Unavailable');
+ expect(table.textContent).toContain('Partial');
+ expect(table.textContent).not.toContain('2.2');
+ expect(screen.getAllByRole('button',{name:/View detail:/})).toHaveLength(2);
+ expect(screen.queryByRole('img',{name:/Historical.*scatter chart/})).toBeNull();
+ expect(rpc.mock.calls[0][0]).toBe('raw_history');
+ view.unmount();
+ render(<V2History id="fixture-device" initial={{page:'History',stream:'pressure',tier:'hour',range:{from,to}}}/>);
+ await waitFor(()=>expect(rpc.mock.calls.at(-1)?.[0]).toBe('rollup_history'));
+ expect(screen.queryByRole('note')).toBeNull();
+ expect(await screen.findByRole('img',{name:/Historical Memory PSI some avg10/})).toBeTruthy();
+ expect(within(screen.getByRole('region',{name:'Selected chart observation'})).getByText('2.2 %')).toBeTruthy();
+ expect(screen.getByText(/1 numeric observations/)).toBeTruthy();
+ expect(rpc.mock.calls).toHaveLength(2);
+});
