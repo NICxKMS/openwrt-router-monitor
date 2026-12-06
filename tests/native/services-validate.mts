@@ -5,7 +5,7 @@ import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-de
 const raw=readFileSync(0,'utf8');
 assert(!raw.includes('private-if'));
 const rows=raw.trim().split('\n').map(s=>observationSchema.parse(JSON.parse(s)));
-assert.equal(rows.length,4);
+assert.equal(rows.length,5);
 for(const row of rows){const sanitized=sanitizeCollectorDetail(row.stream,row.detail);observationSchema.parse({...row,detail:sanitized});assert.deepEqual(sanitized,row.detail);}
 assert.equal(rows[0].detail.services.dnsmasq,true);
 assert.equal(rows[0].detail.services.odhcpd,false);
@@ -26,4 +26,14 @@ for(const [name,expected] of Object.entries({dnsmasq:true,odhcpd:false,sysntpd:t
 assert.deepEqual(positive.detail.adguard_stats.protection,{safe_browsing:5,safe_search:0,parental:2});
 assert.equal(positive.detail.adguard_stats.blocked_filtering,10);
 assert.equal(positive.detail.adguard_stats.query_log_enabled,false);
+const omitted=rows[4];
+assert.equal(omitted.stream,'services');
+assert.equal(omitted.detail.adguard_stats,undefined);
+assert.equal(omitted.detail.adguard_stats_uptime_s,undefined);
+assert.equal(omitted.detail.adguard_stats_omitted,'combined_byte_budget');
+assert.equal(omitted.detail.services.adguardhome,true);
+assert.equal(omitted.detail.services['https-dns-proxy'],false);
+assert.equal(omitted.detail.service_checks.firewall,'nft_table_present');
+assert.equal(omitted.detail.service_checks['adblock-fast'],'procd_status_success');
+
 console.log('PASS 12 named services, positive independent AdGuard protections, unknown/stopped distinction and shared schema');

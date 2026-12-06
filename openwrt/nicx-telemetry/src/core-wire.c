@@ -709,48 +709,16 @@ bool nv_wire_routing(const struct nv_meta *m,const struct nv_routing *r,char *ou
     return result==WIRE_OK||(result==WIRE_SIZE&&routing_detail(m,r,false,out,cap,len)==WIRE_OK);
 }
 
-bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *out,size_t cap,size_t *len){
-    if(!meta_ok(m)||!s||m->source_ms!=(s->completed_ms?s->completed_ms:s->source_ms)||s->source_ms>m->source_ms||s->dns.source_ms>m->source_ms||s->dns.status>NV_AG_AUTH_REQUIRED||s->dns.queries>NV_JSON_INT_MAX||s->dns.blocked>s->dns.queries||
-       (s->dns.status!=NV_AG_OBSERVED&&(s->dns.queries||s->dns.blocked||s->dns.average_valid))||
-       (s->dns.average_valid&&(!s->dns.queries||!isfinite(s->dns.average_ms)||s->dns.average_ms<0||s->dns.average_ms>3600000))||s->firewall>NV_NFT_ABSENT||s->adblock>NV_ADBLOCK_TRANSITION)return false;
-    if(s->dns.protection_present>7||s->dns.query_log>NV_AG_LOG_DISABLED||
-       (s->dns.status!=NV_AG_OBSERVED&&(s->dns.protection_present||s->dns.query_log)))return false;
-    for(unsigned i=0;i<3;i++){
-        if((s->dns.protection_present&(1u<<i))?s->dns.protection[i]>s->dns.queries:s->dns.protection[i]!=0)return false;
-    }
-    const struct nv_ag_sample *sample=&s->dns.sample;
-    if(sample->status>NV_AG_SAMPLE_OBSERVED||(sample->status&&s->dns.query_log!=NV_AG_LOG_ENABLED))return false;
-    uint64_t responses=0;for(unsigned i=0;i<6;i++)responses+=sample->response[i];
-    if(sample->status==NV_AG_SAMPLE_OBSERVED){
-        if(sample->records>NV_AG_SAMPLE_LIMIT||responses!=sample->records||sample->cache_known>sample->records||
-           sample->cache_hits>sample->cache_known||sample->latency_known>sample->records||
-           !isfinite(sample->average_ms)||sample->average_ms<0||sample->average_ms>3600000||
-           (!sample->latency_known&&sample->average_ms!=0))return false;
-    }else if(responses||sample->records||sample->cache_known||sample->cache_hits||sample->latency_known||sample->average_ms!=0)return false;
-    if(s->autorate.status>NV_AUTORATE_OBSERVED)return false;
-    for(unsigned dir=0;dir<2;dir++){
-        const uint32_t *r=s->autorate.rate[dir];
-        if(s->autorate.status==NV_AUTORATE_OBSERVED){
-            if(!r[0]||r[0]>r[1]||r[1]>r[2]||r[2]>1000000000u)return false;
-        }else if(r[0]||r[1]||r[2])return false;
-    }
+static enum wire_result services_one(const struct nv_meta *m,const struct nv_services *s,
+    bool omit_dns,char *out,size_t cap,size_t *len){
     const struct nv_autorate_log *l=&s->autorate_log;
-    if(l->status>NV_AL_OBSERVED||l->age_s>120)return false;
-    for(unsigned d=0;d<2;d++){
-        if(l->status==NV_AL_OBSERVED){
-            if(s->flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_RUNNING||!l->shaper[d]||l->shaper[d]>1000000000u||l->achieved[d]>1000000000u||l->delay_count[d]>1000000u||l->delta_us[d]<-200000000||l->delta_us[d]>200000000)return false;
-        }else if(l->age_s||l->shaper[d]||l->achieved[d]||l->delay_count[d]||l->delta_us[d])return false;
-    }
     const struct nv_autorate_changes *ch=&s->autorate_changes;
-    if(ch->status>NV_AL_OBSERVED||ch->age_s>120)return false;
-    if(ch->status==NV_AL_OBSERVED){
-        if(s->flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_RUNNING||!ch->count||ch->count>NV_AUTORATE_TAIL_LIMIT/7||!ch->last_rate_kbps||ch->last_rate_kbps>1000000000u)return false;
-    }else if(ch->count||ch->age_s||ch->last_rate_kbps)return false;
+    const struct nv_ag_sample *sample=&s->dns.sample;
     static const char *const nft[]={"nft_unavailable","nft_table_present","nft_query_unknown","nft_table_absent"};
     static const char *const adblock[]={"procd_status_unavailable","procd_status_success","procd_status_stopped","procd_status_failed","procd_status_transition"};
-    bool known=(s->dns.source_ms&&s->dns.status==NV_AG_OBSERVED)||s->autorate.status==NV_AUTORATE_OBSERVED;
+    bool known=(!omit_dns&&s->dns.source_ms&&s->dns.status==NV_AG_OBSERVED)||s->autorate.status==NV_AUTORATE_OBSERVED;
     for(unsigned i=0;i<NV_SERVICE_FLAGS;i++){
-        if(s->flag[i]>NV_SERVICE_RUNNING)return false;
+        if(s->flag[i]>NV_SERVICE_RUNNING)return WIRE_ERROR;
         if(s->flag[i]>=NV_SERVICE_STOPPED)known=true;
     }
     struct builder b={.ok=true};
@@ -801,7 +769,7 @@ bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *
         }
         field(&b,d,"cake_autorate_changes",a,true);
     }
-    if(s->dns.source_ms){
+    if(s->dns.source_ms&&!omit_dns){
         static const char *const status[]={"disabled","invalid_configuration","query_failed","invalid_response","observed","authentication_required"};
         const struct nv_adguard *a=&s->dns;J *dns=object(&b);str(&b,dns,"status",status[a->status]);
         if(a->status==NV_AG_OBSERVED){
@@ -834,9 +802,51 @@ bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *
             }
         }
         field(&b,d,"adguard_stats",dns,true);num(&b,d,"adguard_stats_uptime_s",true,(double)a->source_ms/1000);
-    }
+    }else if(s->dns.source_ms)str(&b,d,"adguard_stats_omitted","combined_byte_budget");
     field(&b,o,"detail",d,true);
-    return finish(&b,o,14,out,cap,len)==WIRE_OK;
+    return finish(&b,o,14,out,cap,len);
+}
+
+bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!s||m->source_ms!=(s->completed_ms?s->completed_ms:s->source_ms)||s->source_ms>m->source_ms||s->dns.source_ms>m->source_ms||s->dns.status>NV_AG_AUTH_REQUIRED||s->dns.queries>NV_JSON_INT_MAX||s->dns.blocked>s->dns.queries||
+       (s->dns.status!=NV_AG_OBSERVED&&(s->dns.queries||s->dns.blocked||s->dns.average_valid))||
+       (s->dns.average_valid&&(!s->dns.queries||!isfinite(s->dns.average_ms)||s->dns.average_ms<0||s->dns.average_ms>3600000))||s->firewall>NV_NFT_ABSENT||s->adblock>NV_ADBLOCK_TRANSITION)return false;
+    if(s->dns.protection_present>7||s->dns.query_log>NV_AG_LOG_DISABLED||
+       (s->dns.status!=NV_AG_OBSERVED&&(s->dns.protection_present||s->dns.query_log)))return false;
+    for(unsigned i=0;i<3;i++){
+        if((s->dns.protection_present&(1u<<i))?s->dns.protection[i]>s->dns.queries:s->dns.protection[i]!=0)return false;
+    }
+    const struct nv_ag_sample *sample=&s->dns.sample;
+    if(sample->status>NV_AG_SAMPLE_OBSERVED||(sample->status&&s->dns.query_log!=NV_AG_LOG_ENABLED))return false;
+    uint64_t responses=0;for(unsigned i=0;i<6;i++)responses+=sample->response[i];
+    if(sample->status==NV_AG_SAMPLE_OBSERVED){
+        if(sample->records>NV_AG_SAMPLE_LIMIT||responses!=sample->records||sample->cache_known>sample->records||
+           sample->cache_hits>sample->cache_known||sample->latency_known>sample->records||
+           !isfinite(sample->average_ms)||sample->average_ms<0||sample->average_ms>3600000||
+           (!sample->latency_known&&sample->average_ms!=0))return false;
+    }else if(responses||sample->records||sample->cache_known||sample->cache_hits||sample->latency_known||sample->average_ms!=0)return false;
+    if(s->autorate.status>NV_AUTORATE_OBSERVED)return false;
+    for(unsigned dir=0;dir<2;dir++){
+        const uint32_t *r=s->autorate.rate[dir];
+        if(s->autorate.status==NV_AUTORATE_OBSERVED){
+            if(!r[0]||r[0]>r[1]||r[1]>r[2]||r[2]>1000000000u)return false;
+        }else if(r[0]||r[1]||r[2])return false;
+    }
+    const struct nv_autorate_log *l=&s->autorate_log;
+    if(l->status>NV_AL_OBSERVED||l->age_s>120)return false;
+    for(unsigned d=0;d<2;d++){
+        if(l->status==NV_AL_OBSERVED){
+            if(s->flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_RUNNING||!l->shaper[d]||l->shaper[d]>1000000000u||l->achieved[d]>1000000000u||l->delay_count[d]>1000000u||l->delta_us[d]<-200000000||l->delta_us[d]>200000000)return false;
+        }else if(l->age_s||l->shaper[d]||l->achieved[d]||l->delay_count[d]||l->delta_us[d])return false;
+    }
+    const struct nv_autorate_changes *ch=&s->autorate_changes;
+    if(ch->status>NV_AL_OBSERVED||ch->age_s>120)return false;
+    if(ch->status==NV_AL_OBSERVED){
+        if(s->flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_RUNNING||!ch->count||ch->count>NV_AUTORATE_TAIL_LIMIT/7||!ch->last_rate_kbps||ch->last_rate_kbps>1000000000u)return false;
+    }else if(ch->count||ch->age_s||ch->last_rate_kbps)return false;
+    enum wire_result result=services_one(m,s,false,out,cap,len);
+    return result==WIRE_OK||(result==WIRE_SIZE&&s->dns.source_ms&&
+        services_one(m,s,true,out,cap,len)==WIRE_OK);
 }
 
 bool nv_wire_connectivity(const struct nv_meta *m,const struct nv_connectivity *c,char *out,size_t cap,size_t *len){

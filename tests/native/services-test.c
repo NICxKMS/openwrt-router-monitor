@@ -66,5 +66,21 @@ int main(void){
     s.dns=(struct nv_adguard){.status=NV_AG_OBSERVED,.source_ms=3000,.queries=100,.blocked=10,
         .protection_present=7,.protection={5,0,2},.query_log=NV_AG_LOG_DISABLED};
     emit(&s);
+    // A rich optional DNS payload may exceed the wire budget. Preserve
+    // independently observed procd/firewall/service states with an explicit
+    // omission reason rather than losing the entire service observation.
+    struct nv_meta m={.seq=1,.revision=1,.source_ms=s.source_ms};
+    bool fallback=false;char out[4097];size_t len=0;
+    for(size_t capacity=256;capacity<=4096;capacity+=16){
+        if(nv_wire_services(&m,&s,out,capacity,&len)&&
+           strstr(out,"\"adguard_stats_omitted\":\"combined_byte_budget\"")){
+            assert(!strstr(out,"\"adguard_stats\""));
+            assert(strstr(out,"\"service_checks\"")&&strstr(out,"\"services\""));
+            assert(fwrite(out,1,len,stdout)==len&&putchar('\n')!=EOF);
+            fallback=true;break;
+        }
+    }
+    assert(fallback);
+    assert(!nv_wire_services(&m,&s,out,10,&len));
     return 0;
 }
