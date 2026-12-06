@@ -41,6 +41,18 @@ int main(void){
     emit(&b,NULL,8193);
     // Force budget fallback while preserving PSI and slab.
     emit(&b,&a,1800);
+    // Force the final combined-budget fallback, preserving source-shaped
+    // PSI/slab while removing softnet detail rather than inventing zero.
+    bool omit=false;
+    char smallwire[8193];size_t smalllen;
+    struct nv_meta budget_meta={.seq=6,.revision=1,.source_ms=b.source_ms};
+    for(size_t cap=450;cap<=1800;cap++){
+        if(nv_wire_pressure(&budget_meta,&b,&a,smallwire,cap,&smalllen)&&
+           strstr(smallwire,"softnet_omitted")){
+            assert(smalllen==strlen(smallwire));puts(smallwire);omit=true;break;
+        }
+    }
+    assert(omit);
     struct nv_pressure unavailable={.source_ms=20000};
     emit(&unavailable,NULL,8193);
     // Stale softnet baseline: memory still has its own time window.

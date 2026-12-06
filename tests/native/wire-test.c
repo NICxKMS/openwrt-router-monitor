@@ -121,6 +121,31 @@ int main(void){
     assert(nv_cpu_parse(partial_core,sizeof partial_core-1,20000,&now)&&now.incomplete);
     assert(nv_cpu_measure(&old,&now,&m)&&!m.aggregate.valid&&m.cores[0].value.valid);
     meta.seq++;assert(nv_wire_cpu(&meta,&now,&m,true,0.37,out,sizeof out,&len));emit(out,len);
+    // Preserve primary gauges while the optional memory breakdown does
+    // not fit: a normal full result is NOT evidence that a small result
+    // contains every measurement.
+    bool memory_budget=false;
+    for(size_t cap=140;cap<=350;cap++){
+        if(nv_wire_memory(&meta,&mem,out,cap,&len)&&strstr(out,"detail_omitted")){
+            meta.seq++;memory_budget=true;emit(out,len);break;
+        }
+    }
+    assert(memory_budget);
+    // Ordinary WAN traffic likewise preserves the exact primary counters
+    // when source-shaped interface breakdown hits the byte budget.
+    struct nv_links src_before={.source_ms=10000,.count=1,.discovery_complete=true,
+      .rows={{.role=NV_WAN,.name="eth0",.ifindex=1,.rx=1,.tx=2}}};
+    struct nv_links src_after=src_before;src_after.source_ms=20000;
+    src_after.rows[0].rx=11;src_after.rows[0].tx=22;
+    struct nv_traffic budget_traffic;
+    assert(nv_traffic_measure(&src_before,&src_after,&budget_traffic)&&budget_traffic.combined_valid);
+    bool traffic_budget=false;
+    for(size_t cap=160;cap<=600;cap++){
+        if(nv_wire_traffic(&meta,&src_after,&budget_traffic,NULL,out,cap,&len)&&strstr(out,"detail_omitted")){
+            meta.seq++;traffic_budget=true;emit(out,len);break;
+        }
+    }
+    assert(traffic_budget);
     assert(!nv_wire_temperature(&meta,true,42,out,10,&len));
     return 0;
 }
