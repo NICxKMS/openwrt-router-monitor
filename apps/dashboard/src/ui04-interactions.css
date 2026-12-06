@@ -41,7 +41,7 @@
 .ui04-environment-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:start; gap:12px; }
 .ui04-environment-head > div { display:grid; gap:4px; min-width:0; }
 .ui04-environment-head code { overflow-wrap:anywhere; }
-.ui04-disclosure { color:var(--muted); font-size:13px; }
+.ui04-disclosure { color:var(--muted); font-size:var(--text-meta); }
 .ui04-disclosure summary,.ui04-management .product-recovery-steps summary { cursor:pointer; min-height:40px; align-content:center; font-weight:600; }
 .ui04-disclosure[open] > p { margin:6px 0 10px; max-width:80ch; }
 .ui04-log-search { border-top:1px solid var(--border); padding-top:20px; }
@@ -52,7 +52,7 @@
 .ui04-quick-filters { gap:8px; }
 .ui04-search-summary { display:grid; gap:8px; padding:12px 0; border-bottom:1px solid var(--border); font-variant-numeric:tabular-nums; }
 .ui04-log-message { display:grid; justify-items:start; gap:5px; min-width:0; }
-.ui04-log-message .ui04-copy-log { color:var(--muted); font-size:13px; }
+.ui04-log-message .ui04-copy-log { color:var(--muted); font-size:var(--text-meta); }
 .ui04-log-message .ui04-copy-log:hover { color:var(--text); }
 .ui04-empty { display:grid; justify-items:start; gap:7px; padding:24px 16px; border:1px dashed var(--border); border-radius:6px; }
 .ui04-empty > svg { color:var(--muted); }
