@@ -195,3 +195,7 @@
 .analytics-view-controls>summary{min-height:36px;align-content:center;cursor:pointer}
 .analytics-view-controls .analytics-toolbar{padding-block:4px}
 @media(max-width:600px){.analytics-view-controls>summary{min-height:44px}}
+.analytics-history-records tr[data-inspected=true]{outline:2px solid var(--accent);outline-offset:-2px}
+.analytics-record-inspector{min-width:0;max-width:100%}
+.analytics-record-inspector>.analytics-heading{align-items:center}
+.analytics-record-inspector>.analytics-heading h3:focus-visible{outline:2px solid var(--accent);outline-offset:4px}

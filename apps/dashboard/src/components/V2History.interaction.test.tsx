@@ -32,3 +32,22 @@ it('keeps draft resolution and dates local until apply and refreshes the applied
  expect(rpc.mock.calls[3][1].p_from).not.toBe('2026-12-01T09:00:00.000Z');
  expect(first.p_from).toBeDefined();
 });
+
+it('keeps same-time rows independently inspectable with a full-width detail region and focus return',async()=>{
+ const at='2026-12-01T09:15:00Z';
+ const rows=['1','2'].map(producer_key=>({producer_key,seq:1,effective_at:at,status:1,values:{cpu_pct:35}}));
+ rpc.mockImplementation((name:string)=>({abortSignal:()=>Promise.resolve({data:name==='observation_detail'?{}:{revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows},error:null})}));
+ render(<V2History id="fixture-device" initial={{page:'History',stream:'cpu',tier:'raw',range:{from:'2026-12-01T09:00:00Z',to:'2026-12-01T11:00:00Z'}}}/>);
+ const buttons=await screen.findAllByRole('button',{name:/View detail:/});
+ expect(buttons).toHaveLength(2);
+ expect(buttons[0].getAttribute('aria-label')).toContain('producer 1');
+ expect(buttons[1].getAttribute('aria-label')).toContain('producer 2');
+ fireEvent.click(buttons[1]);
+ const inspector=await screen.findByRole('region',{name:'Selected observation detail'});
+ expect(inspector.closest('td')).toBeNull();
+ expect(document.activeElement).toBe(screen.getByRole('heading',{name:'Selected observation detail'}));
+ expect(screen.getByRole('button',{name:/Hide detail:.*producer 2/}).getAttribute('aria-expanded')).toBe('true');
+ fireEvent.click(screen.getByRole('button',{name:'Close selected detail'}));
+ expect(screen.queryByRole('region',{name:'Selected observation detail'})).toBeNull();
+ expect(document.activeElement).toBe(buttons[1]);
+});
