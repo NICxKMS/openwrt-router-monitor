@@ -18,7 +18,7 @@ export function observationState(o:Overview,stream:string){
 export function ageLabel(age:number|null){
  if(age===null)return 'Age unknown';
  const s=Math.floor(age/1000);
- return s<60?s+' s ago':s<3600?Math.floor(s/60)+' min ago':Math.floor(s/3600)+' h ago';
+ return (s<60?s+' s':s<3600?Math.floor(s/60)+' min':Math.floor(s/3600)+' h')+' before snapshot';
 }
 export function cadenceLabel(policy:AppliedCadence){
  if(!policy)return 'Applied cadence unknown';
