@@ -43,7 +43,7 @@ it('reads only on request, retains partial memory separately, and sends exact cu
  expect(screen.getByText('Charged memory: 0 B')).toBeTruthy();
  expect(screen.getByText('Charged memory: 123 B')).toBeTruthy();
  fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:'memory'}});
- expect(screen.getByText(/1 measured points/)).toBeTruthy();
+ expect(screen.getByText(/1 measured point ·/)).toBeTruthy();
  expect(rpc).toHaveBeenCalledTimes(1);
  fireEvent.click(screen.getByRole('button',{name:'Next comparison page'}));
  await screen.findByText('Retention or producer generation changed. Read the first page again.');
@@ -73,7 +73,9 @@ it('displays exact cumulative queue bytes, distinct applied/capacity and measure
  rpc.mockReturnValue(reply(queueResponse));
  render(<V2SelectedHistory device="fixture-device" selection={qselection} onBack={()=>{}}/>);dates();
  fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
- await screen.findByText('Cumulative bytes: 18446744073709551615 (exact)');
+ const exact=await screen.findByText('18446744073709551615',{exact:true});
+ expect(exact.className).toContain('analytics-exact-token');
+ expect(exact.parentElement?.textContent).toBe('Cumulative bytes: 18446744073709551615 (exact)');
  expect(screen.getByText('Applied bandwidth: 1000000 bit/s · limited')).toBeTruthy();
  expect(screen.getByText('Capacity estimate: 2000000 bit/s')).toBeTruthy();
  fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:'average'}});
@@ -120,7 +122,7 @@ if(fixtureDir)it('renders actual retained 120/240-row native-shaped local PG pag
    const view=render(<SelectedHistoryRecords page={parsed}/>);
    const table=screen.getByRole('table',{name:'Selected retained observations in this page'});
    expect(within(table).getAllByRole('row')).toHaveLength(121);
-   if(parsed.stream==='sqm')expect(within(table).getAllByText(/Cumulative bytes: 9007199254740993 \(exact\)/).length).toBeGreaterThan(0);
+   if(parsed.stream==='sqm')expect(within(table).getAllByText('9007199254740993',{exact:true,selector:'.analytics-exact-token'}).length).toBeGreaterThan(0);
    else expect(within(table).getAllByText(/Partial measured subset/).length).toBeGreaterThan(0);
    view.unmount();
   }
@@ -193,7 +195,7 @@ it('keeps missing selected measurements unitless and measured zero explicit',()=
  const queuePage=selectedHistorySchema.parse({...queueResponse,rows:[{...row,selected:[{...queueValue,bandwidth_bps:null,rate_mode:'unknown',capacity_estimate_bps:null,max_tin_avg_delay_ms:0,max_tin_peak_delay_ms:null}]}]});
  if(queuePage.reset_required)throw Error('unexpected reset');
  render(<SelectedHistoryRecords page={queuePage}/>);
- expect(screen.getByText('Cumulative bytes: 18446744073709551615 (exact)')).toBeTruthy();
+ expect(screen.getByText('18446744073709551615',{exact:true}).parentElement?.textContent).toBe('Cumulative bytes: 18446744073709551615 (exact)');
  expect(screen.getByText('Applied bandwidth: Not reported · unknown')).toBeTruthy();
  expect(screen.getByText('Capacity estimate: Not reported')).toBeTruthy();
  expect(screen.getByText('Tin delay average / peak: 0 ms / Not reported')).toBeTruthy();

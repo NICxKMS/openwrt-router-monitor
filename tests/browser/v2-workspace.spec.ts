@@ -809,7 +809,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('heading',{name:'Selected SQM history'})).toBeVisible();
  expect(selectedReads).toBe(0);
  await page.getByRole('button',{name:'Read first comparison page'}).click();
- await expect(page.getByText('Cumulative bytes: '+maxCounter+' (exact)',{exact:true})).toBeVisible();
+ const exactQueueBytes=page.getByRole('table',{name:'Selected retained observations in this page'}).locator('.analytics-exact-token',{hasText:maxCounter});
+ await expect(exactQueueBytes).toHaveText(maxCounter);
+ await expect(exactQueueBytes).toBeVisible();
+ expect(await exactQueueBytes.evaluate(e=>{const r=document.createRange();r.selectNodeContents(e);return r.getClientRects().length;})).toBe(1);
+ await expect(exactQueueBytes.locator('..')).toContainText('Cumulative bytes: '+maxCounter+' (exact)');
  await expect(page.getByRole('img',{name:'Reported applied bandwidth scatter chart'})).toBeVisible();
  await page.getByLabel('Comparison metric').selectOption('capacity');
  await expect(page.getByRole('img',{name:'Separate capacity estimate scatter chart'})).toBeVisible();
@@ -1477,6 +1481,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Load comparison'}).click();
  await expect(page.getByRole('region',{name:'CPU sample mean comparison track'})).toBeVisible();
  await expect.poll(()=>historyReads).toBe(pairedReads+1);
+ await expect(page.locator('details.product-comparison-edit')).toHaveJSProperty('open',false);
  await audit(page,'Product Explore comparison');
  await navigatePrimary(page,'Network');
  await page.getByRole('button',{name:'Traffic management',exact:true}).click();
