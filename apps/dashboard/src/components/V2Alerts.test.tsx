@@ -53,3 +53,30 @@ it('focuses rule deletion confirmation and returns focus on cancellation',async(
  expect(document.activeElement).toBe(trigger);
  expect(ownerApi).not.toHaveBeenCalled();
 });
+
+it('explains invalid numeric drafts without submitting',()=>{
+ render(<RuleEditor id={id} existing={rule} close={()=>{}} onSaved={()=>{}}/>);
+ expect(screen.getByLabelText('Enable this rule when saved')).toBeChecked();
+ const duration=screen.getByLabelText('Sustained seconds');
+ fireEvent.change(duration,{target:{value:'-1'}});
+ expect(duration).toHaveAttribute('aria-invalid','true');
+ expect(duration).toHaveAccessibleDescription('Enter a whole number from 0 to 86400.');
+ expect(screen.getByRole('button',{name:'Save rule'})).toBeDisabled();
+ expect(ownerApi).not.toHaveBeenCalled();
+});
+it('retains the selected incident category when it disappears from returned records',async()=>{
+ let rows=[incident];
+ from.mockImplementation(()=>{const builder={select:()=>builder,eq:()=>builder,order:()=>builder,limit:()=>builder,abortSignal:()=>Promise.resolve({data:rows,error:null})};return builder;});
+ const {rerender}=render(<V2Alerts id={id} refresh={0} mode="incidents"/>);
+ await screen.findByRole('region',{name:'Incident '+incident.id});
+ const select=screen.getByLabelText('Incident category');
+ fireEvent.change(select,{target:{value:'cpu'}});
+ rows=[{...incident,metric:'memory'}];
+ rerender(<V2Alerts id={id} refresh={1} mode="incidents"/>);
+ await screen.findByText('CPU utilization (not in returned records)');
+ expect(select).toHaveValue('cpu');
+ expect(screen.getByText(/0 matching of 1 returned incidents/)).toBeTruthy();
+ expect(ownerApi).not.toHaveBeenCalled();
+ fireEvent.change(select,{target:{value:'all'}});
+ expect(screen.getByText(/1 matching of 1 returned incidents/)).toBeTruthy();
+});
