@@ -320,3 +320,16 @@ it('places unrecognized retained payload behind deliberate raw inspection',()=>{
  details.open=true;
  expect(within(details).getByRole('region',{name:'Raw retained detail scroll area'}).textContent).toContain('unexpected_fixture');
 });
+
+it('preserves positive sub-Mbps link intervals, sorts without display rounding, and distinguishes missing from zero',()=>{
+ const small='a'.repeat(32),large='b'.repeat(32),zero='c'.repeat(32),unknown='d'.repeat(32);
+ const clients=[{client_id:small,rx_bytes:'1',rx_bytes_delta:'1',interval_s:60},{client_id:large,rx_bytes:'2',rx_bytes_delta:'2',interval_s:60},{client_id:zero,rx_bytes:'0',rx_bytes_delta:'0',interval_s:60},{client_id:unknown}];
+ render(<V2CollectorDetail stream="wifi" productMode detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:4,clients,survey:{}}]},wifi_uptime_s:10}}/>);
+ fireEvent.change(screen.getByLabelText('Sort Wi-Fi clients'),{target:{value:'rx'}});
+ const rows=within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'})).getAllByRole('row').slice(1);
+ expect(rows.map(r=>within(r).getByRole('rowheader').textContent)).toEqual([large.slice(0,12),small.slice(0,12),zero.slice(0,12),unknown.slice(0,12)]);
+ expect(rows[0].textContent).toContain('0.27 bps');
+ expect(rows[1].textContent).toContain('0.13 bps');
+ expect(rows[2].textContent).toContain('0 Mbps');
+ expect(rows[3].textContent).toContain('Not reported');
+});
