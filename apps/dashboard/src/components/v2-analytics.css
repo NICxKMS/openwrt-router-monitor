@@ -16,8 +16,8 @@
 .analytics-plot{container-type:inline-size;min-width:0;max-width:100%;overflow:hidden}
 .analytics-plot .monitor-history-plot{width:100%;height:auto;max-height:none;min-height:0;display:block}
 .analytics-plot .analytics-gridline{stroke:var(--border);stroke-width:1;vector-effect:non-scaling-stroke}
-.analytics-plot .monitor-axis-label{fill:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
-.analytics-plot .monitor-axis-unit{fill:var(--text);font-size:12px;font-weight:600}
+.analytics-plot .monitor-axis-label,.analytics-axis-measure .monitor-axis-label{fill:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.analytics-plot .monitor-axis-unit,.analytics-axis-measure .monitor-axis-unit{fill:var(--text);font-size:12px;font-weight:600}
 .analytics-plot circle,.analytics-plot rect{vector-effect:non-scaling-stroke}
 .analytics-instrument .monitor-point-inspector{border:0;border-inline-start:2px solid var(--accent);border-radius:0;background:var(--surface-2);padding:12px;min-width:0}
 .analytics-instrument .monitor-point-inspector strong{overflow-wrap:anywhere;font-size:clamp(1rem,2.4vw,1.375rem)}
@@ -174,7 +174,7 @@
 .analytics-instrument .monitor-point-inspector strong{overflow-wrap:normal;overflow-x:auto;max-width:100%;display:block}
 @media(forced-colors:active){
  .analytics-plot .analytics-gridline{stroke:GrayText}
- .analytics-plot .monitor-axis-label,.analytics-plot .monitor-axis-unit{fill:CanvasText}
+ .analytics-plot .monitor-axis-label,.analytics-plot .monitor-axis-unit,.analytics-axis-measure .monitor-axis-unit{fill:CanvasText}
  .analytics-plot circle,.analytics-plot rect:not([opacity]){stroke:CanvasText}
  .analytics-daily .monitor-daily-track[data-missing=true]{border-bottom-color:CanvasText}
  .analytics-daily .monitor-daily-track[data-zero=true]:before,.analytics-period .monitor-period-track[data-zero=true]:before{border-color:CanvasText}
@@ -203,3 +203,4 @@
 .analytics-period-partial>p{margin:0}
 .analytics-period-partial>div{display:grid;grid-template-columns:minmax(70px,auto) minmax(0,1fr);gap:8px;align-items:center}
 .analytics-period-partial .monitor-period-track{grid-column:auto}
+.analytics-axis-measure{position:absolute;visibility:hidden;pointer-events:none;overflow:hidden}
