@@ -527,7 +527,12 @@ it('restricts uplink billing scope to known roles and forwards it under the owne
   expect(String(url)).toMatch(/monthly_usage_summary$/);
   expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer '+jwt);
   expect(JSON.parse(String(init?.body))).toEqual({p_device:device,p_mode:'calendar_month',p_scope:'usbwan'});
-  return Response.json(monthlyReply({mode:'calendar_month',scope:'usbwan'}));
+  // Calendar month ignores the saved billing day 8; SQL reports day-one
+  // civil boundaries even when the selected policy has a different day.
+  return Response.json(monthlyReply({mode:'calendar_month',scope:'usbwan',
+   start_date:'2026-12-01',end_date:'2027-01-01',previous_start_date:'2026-11-01',
+   start_at:'2026-11-30T18:30:00Z',end_at:'2026-12-31T18:30:00Z',
+   previous_start_at:'2026-10-31T18:30:00Z',start_day:1}));
  });
  const app=createApp(f);
  const get=(scope:string)=>app.fetch(new Request('https://router.nicx.me/api/v2/devices/'+device+'/monthly-usage?mode=calendar_month&scope='+scope,{headers:{Authorization:'Bearer '+jwt}}),env);

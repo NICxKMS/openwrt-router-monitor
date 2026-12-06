@@ -16,7 +16,7 @@ const usage={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_
 const acknowledged=(revision:string,scope='combined',day=15,zone='Asia/Kolkata')=>({
  revision,scope,start_day:day,timezone:zone,effective_at:'2026-12-06T17:00:00+00:00',
 });
-const summary=(mode:string)=>({mode,start_date:mode==='calendar_month'?'2026-11-01':'2026-11-08',end_date:mode==='calendar_month'?'2026-12-01':'2026-12-08',start_at:mode==='calendar_month'?'2026-10-31T18:30:00Z':'2026-11-07T18:30:00Z',end_at:mode==='calendar_month'?'2026-11-30T18:30:00Z':'2026-12-07T18:30:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',current:usage,previous:usage});
+const summary=(mode:string)=>({mode,start_date:mode==='calendar_month'?'2026-11-01':'2026-11-08',end_date:mode==='calendar_month'?'2026-12-01':'2026-12-08',start_at:mode==='calendar_month'?'2026-10-31T18:30:00Z':'2026-11-07T18:30:00Z',end_at:mode==='calendar_month'?'2026-11-30T18:30:00Z':'2026-12-07T18:30:00Z',previous_start_date:mode==='calendar_month'?'2026-10-01':'2026-10-08',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',current:usage,previous:usage});
 afterEach(()=>{cleanup();localStorage.clear();vi.resetAllMocks();});
 describe('V2 monthly usage card',()=>{
  it('preserves exact integer arithmetic and nulls',()=>{
@@ -157,7 +157,9 @@ it('edits only the selected uplink, clears old navigation on switching and shows
  vi.mocked(ownerApi).mockImplementation(async(path)=>{
   if(path.endsWith('/billing-policy'))return acknowledged('4','usbwan',26);
   const scope=new URLSearchParams(path.split('?')[1]).get('scope')??'combined';
-  return {...summary('billing_cycle'),scope,policy_scope:scope,policy_revision:scope==='usbwan'?'3':'1',billing_start_day:scope==='usbwan'?25:8,quota_gb:scope==='usbwan'?75:250};
+  return {...summary('billing_cycle'),scope,policy_scope:scope,policy_revision:scope==='usbwan'?'3':'1',billing_start_day:scope==='usbwan'?25:8,quota_gb:scope==='usbwan'?75:250,
+   ...(scope==='usbwan'?{start_date:'2026-11-25',end_date:'2026-12-25',previous_start_date:'2026-10-25',
+    start_at:'2026-11-24T18:30:00Z',end_at:'2026-12-24T18:30:00Z',previous_start_at:'2026-10-24T18:30:00Z'}:{})};
  });
  localStorage.setItem('nicx-v2-usage:'+device,'billing_cycle');
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
@@ -231,7 +233,7 @@ it('compares original UTC fractional seconds and end-exclusive periods',()=>{
 });
 it('keeps the exact V2 ledger and unallocated bytes separate from verified archive context',async()=>{
  const witness={...usage,rx_bytes_exact:'9007199254740993',tx_bytes_exact:'0',unallocated_all_retained:{rx_bytes:'321',tx_bytes:null}};
- vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),start_date:'2026-12-01',end_date:'2027-01-01',start_at:'2026-12-01T00:00:00Z',end_at:'2027-01-01T00:00:00Z',current:witness});
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),start_date:'2026-12-01',end_date:'2027-01-01',previous_start_date:'2026-11-01',start_at:'2026-12-01T00:00:00Z',end_at:'2027-01-01T00:00:00Z',current:witness});
  const frozen='2026-12-02 08:38:41.610944+00';
  const {rerender}=render(<V2MonthlyUsage deviceId={device} refreshBucket={0} archiveFrozenAt={frozen}/>);
  await screen.findByText(/Selected period crosses the V1 frozen boundary/);
