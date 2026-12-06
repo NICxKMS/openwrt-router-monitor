@@ -643,6 +643,21 @@ it('rejects mismatched monthly billing scope, mode, revision, reference and inhe
  const get=()=>app.fetch(new Request(path+'/monthly-usage'+query,{headers:{Authorization:'Bearer '+jwt}}),env);
  const r=await get();expect(r.status).toBe(200);
  expect(await r.json()).toEqual(valid); // preserve exact bytes and SQL provenance
+ // SQL source can contain additional unreviewed metadata. A read-only
+ // response must expose only verified fields while retaining every legitimate
+ // exact byte, status, elapsed wall interval, previous period and SQL time.
+ const complete={...valid,start_day:8,current:{...billingTotals,
+  rx_count:2,tx_count:1,rx_reported_interval_ms:'60000',tx_reported_interval_ms:'40000',
+  unallocated_all_retained:{rx_bytes:null,tx_bytes:null,rx_count:0,tx_count:0,
+   rx_reported_interval_ms:'0',tx_reported_interval_ms:'0'},
+  wall_coverage:{elapsed_ms:'86400000',rx_observed_wall_ms:'60000',tx_observed_wall_ms:'40000',
+   rx_unconfirmed_ms:'86340000',tx_unconfirmed_ms:'86360000',
+   rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}};
+ reply={...complete,unverified_owner_private:'do-not-echo',
+  current:{...complete.current,unverified_dns_query:'private-dns-sentinel'}};
+ const sanitized=await get();
+ expect(sanitized.status).toBe(200);
+ expect(await sanitized.json()).toEqual(complete);
  for(const bad of [
   {...valid,scope:'combined'},{...valid,mode:'calendar_month'},
   {...valid,policy_revision:'2'},{...valid,reference:'2026-12-02T00:00:01Z'},
