@@ -1,5 +1,5 @@
 import {lazy,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {House,Network,ChartNoAxesCombined,Cpu,Activity,Search,Settings2,Radio,RefreshCw,Pause,Play,Sun,Moon,LogOut} from 'lucide-react';
+import {House,Network,ChartNoAxesCombined,Cpu,Activity,Search,Settings2,Radio,RefreshCw,Pause,Play,Sun,Moon,LogOut,ChevronDown} from 'lucide-react';
 import './v2-accessibility.css';
 import './v2-product.css';
 import './v2-operations.css';
@@ -408,8 +408,8 @@ export default function V2Workspace({session}:{session:Session}){
   {!!id&&!currentDomain&&!zoneOverride&&routerZone?.id!==id&&<RouterZoneSeed key={id} id={id} refresh={manualRefresh} onRouterZone={onRouterZone}/>}</aside>
   <nav className="monitor-nav" aria-label="V2 workspace sections">
    {navigation.slice(0,1).map(group=><div key={group.label} className="monitor-nav-group"><span className="monitor-nav-label">{group.label}</span>{group.pages.map(p=>{const Icon=productIcons[p];return <Button key={p} aria-pressed={p===navPage} aria-current={p===navPage?'page':undefined} disabled={signoutPending||inventoryPending||(!id&&p!=='Settings')} onClick={()=>navigate(p)}><Icon aria-hidden="true" size={18}/><span>{p}</span></Button>;})}</div>)}
-   <details ref={secondaryNav} className="ops-secondary-nav" onKeyDown={e=>{if(e.key==='Escape'&&window.matchMedia('(max-width:800px)').matches&&e.currentTarget.open){e.currentTarget.open=false;e.currentTarget.querySelector('summary')?.focus();e.stopPropagation();}}}>
-    <summary>More{navigation[1].pages.some(p=>p===navPage)?' · '+navPage:''}</summary>
+   <details ref={secondaryNav} className="ops-secondary-nav" data-active={navigation[1].pages.some(p=>p===navPage)||undefined} onKeyDown={e=>{if(e.key==='Escape'&&window.matchMedia('(max-width:800px)').matches&&e.currentTarget.open){e.currentTarget.open=false;e.currentTarget.querySelector('summary')?.focus();e.stopPropagation();}}}>
+    <summary aria-label={'More'+(navigation[1].pages.some(p=>p===navPage)?' · '+navPage:'')}><ChevronDown size={18} aria-hidden="true"/><span>More</span></summary>
     <div className="monitor-nav-group"><span className="monitor-nav-label">{navigation[1].label}</span>{navigation[1].pages.map(p=>{const Icon=productIcons[p];return <Button key={p} aria-pressed={p===navPage} aria-current={p===navPage?'page':undefined} disabled={signoutPending||inventoryPending||(!id&&p!=='Settings')} onClick={()=>navigate(p)}><Icon aria-hidden="true" size={18}/><span>{p}</span></Button>;})}</div>
    </details>
   </nav>
