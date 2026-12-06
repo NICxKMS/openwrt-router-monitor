@@ -417,3 +417,7 @@
 
 /* Filesystem mount labels are short identifiers, not words to fragment. */
 @media (max-width:600px){.ops-filesystem-table .product-compact-table tbody th{overflow-wrap:normal;word-break:normal;white-space:nowrap}}
+
+/* Uplink identity, byte and rate headers must stay legible inside a locally scrollable matrix. */
+.ops-uplink-scroll-hint{display:none}
+@media(max-width:600px){.ops-uplink-scroll-hint{display:block;margin:0}}

@@ -159,6 +159,8 @@ it('renders immutable uplink membership with partial, empty and legacy intervals
  const {rerender}=render(<V2CollectorDetail stream="traffic" detail={detail}/>);
  expect(screen.getByText(/1 of 2 reported uplink identities/)).toBeTruthy();
  const table=screen.getByRole('table',{name:'Independent uplink interval bytes'});
+ expect(screen.getByRole('region',{name:'Independent uplink interval bytes table scroll area'}).classList.contains('collector-wide-matrix')).toBe(true);
+ expect(screen.getByText(/Scroll the uplink table sideways to view complete exact counters and rates/)).toBeTruthy();
  expect(within(table).getByRole('columnheader',{name:'Immutable identity'})).toBeTruthy();
  expect(within(table).getByText('18446744073709551615')).toBeTruthy();
  expect(within(table).getByText('0')).toBeTruthy();
@@ -169,6 +171,7 @@ it('renders immutable uplink membership with partial, empty and legacy intervals
  rerender(<V2CollectorDetail stream="traffic" detail={{uplinks:{wan:{ifindex:2,rx_bytes_delta:'10',tx_bytes_delta:'0'}},uplink_elapsed_s:10}}/>);
  expect(screen.getByText(/Explicit uplink membership not reported/)).toBeTruthy();
  expect(screen.getByRole('columnheader',{name:'Role'})).toBeTruthy();
+ expect(screen.getByRole('region',{name:'Independent uplink interval bytes table scroll area'}).classList.contains('collector-wide-matrix')).toBe(true);
 });
 
 it('filters reported running packages locally by package or dependency',()=>{
