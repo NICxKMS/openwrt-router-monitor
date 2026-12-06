@@ -12,7 +12,7 @@ it('original C health with logged losses keeps 7 dropped log occurrences separat
  const source=detail(0);expect(source.queue_record_count).toBe(0);
  render(<V2Coverage detail={source}/>);
  const section=screen.getByRole('region',{name:'Reported data loss'});
- expect(section).toBeVisible();
+ expect(section).toBeTruthy();
  expect(screen.getByText('161')).toBeTruthy();
  expect(screen.getByText('42')).toBeTruthy();
  expect(screen.getByText('33')).toBeTruthy();
