@@ -10,6 +10,7 @@ export function V2Coverage({detail,labels={}}:{detail:unknown;labels?:Record<str
   <h3>Reported data loss</h3>
   <p className="small muted">Cumulative counters for this producer's RAM scope; not counts for the selected billing period. Closed missed slots are counted during collection sessions; an open slot is not a miss. Unobserved restart tails, unreported failures and partial observations may be absent.</p>
   <p className="small muted">Reported spool allocation {v.queue_allocated_kb.toLocaleString()} KiB · {v.adaptive_active===1?'Adaptive pressure deferral active':'Normal collection policy'}</p>
+  <p className="small muted">Captured queue: {v.queue_record_count==null?'Pending record count unknown':v.queue_record_count.toLocaleString()+' queued records (including pinned)'} · {v.queue_oldest_age_ms==null?'Oldest queued age unknown':'Oldest queued record at capture: '+v.queue_oldest_age_ms/1000+' s'}.</p>
   <p className="small muted">Allocation is not the number of queued observations or their age. Current backlog and delivery state cannot be inferred from this accepted snapshot.</p>
   <div className="ops-counter-grid">
    <div><span>Missed schedule slots</span><strong>{v.skipped_slots.toLocaleString()}</strong></div>
