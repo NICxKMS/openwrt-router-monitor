@@ -26,6 +26,17 @@ describe('product evidence states',()=>{
   probe.effective_at=at;o.cadence=null;expect(healthEvidence(o,true).internet.fresh).toBe(false);
   probe.producer_key='2';expect(healthEvidence(o,true).internet.text).toBe('Reachability not established');
  });
+ it('keeps an estimated reachability clock as measured-but-unconfirmed rather than verified green',()=>{
+  const o=fixture(),probe=o.live!.summary.connectivity;
+  expect(healthEvidence(o,true).internet).toMatchObject({tone:'good',fresh:true,latency:0});
+  probe.clock_quality=1;
+  expect(healthEvidence(o,true).internet).toMatchObject({tone:'neutral',fresh:false,latency:0,text:'IPv4 probe reached target'});
+  expect(healthEvidence(o,true).internet.reason).toMatch(/estimated observation time.*current timing unconfirmed/i);
+  probe.clock_quality=0;
+  expect(healthEvidence(o,true).internet).toMatchObject({tone:'neutral',fresh:false});
+  probe.clock_quality=2;
+  expect(healthEvidence(o,true).internet).toMatchObject({tone:'good',fresh:true});
+ });
  it('does not confuse valid zero RAM with unavailable or future reads',()=>{
   const o=fixture();expect(availableMemory(o)).toEqual({availableKiB:0,totalKiB:100});
   o.live!.summary.memory.producer_key='2';

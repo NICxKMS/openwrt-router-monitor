@@ -10,11 +10,14 @@ export function evidenceCurrent(readAt:string|null,paused:boolean,failed:boolean
 }
 export function healthEvidence(o:Overview,current:boolean){
  const probe=currentSelective(o,'connectivity'),state=observationState(o,'connectivity');
- const fresh=current&&state.quality==='Valid'&&state.freshness==='within reported publication window'&&state.policy==='enabled';
+ // An inferred/estimated effective time does not establish confirmed current
+ // timing even when the reported probe result and its measured zero are valid.
+ const fresh=current&&state.quality==='Valid'&&state.freshness==='within reported publication window'&&state.policy==='enabled'&&state.observation?.clock_quality===2;
+ const estimated=state.observation?.clock_quality===1&&state.quality==='Valid'&&state.policy==='enabled';
  const receipt=receiptFreshness(o);
  const maintenance=o.maintenance.status;
  return {
-  internet:{text:probe?.ipv4_reachable===true?'IPv4 probe reached target':probe?.ipv4_reachable===false?'IPv4 probe failed':'Reachability not established',tone:fresh&&probe?.ipv4_reachable===true?'good':fresh&&probe?.ipv4_reachable===false?'attention':'neutral',fresh,policy:state.policy,latency:probe?.ipv4_latency_ms??null,reason:(state.policy==='disabled'?'Disabled by reported policy · ':'')+state.quality+' · '+state.freshness},
+  internet:{text:probe?.ipv4_reachable===true?'IPv4 probe reached target':probe?.ipv4_reachable===false?'IPv4 probe failed':'Reachability not established',tone:fresh&&probe?.ipv4_reachable===true?'good':fresh&&probe?.ipv4_reachable===false?'attention':'neutral',fresh,policy:state.policy,latency:probe?.ipv4_latency_ms??null,reason:(state.policy==='disabled'?'Disabled by reported policy · ':'')+state.quality+' · '+(estimated?'estimated observation time · current timing unconfirmed':state.freshness)},
   reporting:{text:receipt==='Recently connected'?'Recent upload received':receipt==='No recent active receipt'?'No recent upload received':receipt,tone:current&&receipt==='Recently connected'?'good':current&&receipt==='No recent active receipt'?'attention':'neutral'},
   maintenance:{text:maintenance==='current'?'Recently completed':maintenance==='delayed'?'Maintenance delayed':maintenance==='never_run'?'Not yet observed':'Clock uncertain',tone:current&&maintenance==='delayed'?'attention':'neutral'}
  } as const;

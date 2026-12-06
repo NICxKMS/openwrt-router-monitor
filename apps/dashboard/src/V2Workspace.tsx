@@ -18,7 +18,7 @@ import {readableBytes} from './lib/v2-format';
 import {formatMeasuredRate} from './lib/v2-display-rate';
 import V2ProductHome,{EvidenceStatus,VitalSummary,type NavigateProduct} from './components/V2ProductHome';
 import {V2CoreObservation} from './components/V2CoreObservation';
-import {evidenceCurrent} from './lib/v2-evidence';
+import {evidenceCurrent,healthEvidence} from './lib/v2-evidence';
 import {observationState,ageLabel,cadenceLabel,coreValues,memoryUsed,exactBytes,currentMeasuredInterval,currentSelective,reportedQueue,observationTimeLabel,type LiveObservation} from './lib/v2-live';
 import {DisplayZoneContext,defaultDisplayZone,validDisplayZone,useDisplayTime} from './lib/v2-timezone';
 import {Credentials,type LeaveState,type RegisterLeaveCheck} from './components/V2Management';
@@ -123,8 +123,8 @@ function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHisto
    {reporting?<section className="product-report-overview" aria-label="Reporting status summary"><div className="product-count-strip product-report-counts" role="group" aria-label="Collector state filters">{([['all','All reported states'],['within','Valid within reported window'],['attention','Needs inspection'],['unknown','Unknown'],['disabled','Disabled by policy']] as const).map(([key,label])=><button type="button" key={key} className="product-count" aria-pressed={reportFilter===key} onClick={()=>{setReportFilter(v=>v===key?'all':key);setOpened('');}}><span>{label}</span><strong>{key==='all'?Object.keys(labels).length:counts[key]}</strong></button>)}</div><p className="small muted">{reportCurrent?'Counts classify the last accepted server snapshot.':'Retained snapshot classification; current reporting state not confirmed.'} They do not measure collection completeness or router uptime.</p><EvidenceStatus overview={overview} current={reportCurrent} go={()=>{}}/></section>:<div role="region" className="monitor-status-strip" aria-label="Connection and reporting health">
     <section className="monitor-status" aria-label="Internet probe">
      <span className="monitor-status-label">Internet (IPv4 probe)</span>
-     <strong data-tone={q.isCurrent&&!q.refreshError&&!paused&&observationState(overview,'connectivity').freshness==='within reported publication window'?(connectivity?.ipv4_reachable===true?'good':connectivity?.ipv4_reachable===false?'attention':'neutral'):'neutral'}>{connectivity?.ipv4_reachable===true?'Last probe reachable':connectivity?.ipv4_reachable===false?'Last probe failed':'Not established'}</strong>
-     <span className="small muted">{gauge(connectivity?.ipv4_latency_ms,'ms')} latency · {observationState(overview,'connectivity').quality} · {observationState(overview,'connectivity').freshness}</span>
+     <strong data-tone={healthEvidence(overview,q.isCurrent&&!q.refreshError&&!paused).internet.tone}>{connectivity?.ipv4_reachable===true?'Last probe reachable':connectivity?.ipv4_reachable===false?'Last probe failed':'Not established'}</strong>
+     <span className="small muted">{gauge(connectivity?.ipv4_latency_ms,'ms')} latency · {healthEvidence(overview,q.isCurrent&&!q.refreshError&&!paused).internet.reason}</span>
     </section>
     <section className="monitor-status" aria-label="Router reporting">
      <span className="monitor-status-label">Router reporting</span><strong data-tone={receiptFreshness(overview)==='Recently connected'&&q.isCurrent&&!q.refreshError&&!paused?'good':receiptFreshness(overview)==='No recent active receipt'?'attention':'neutral'}>{receiptFreshness(overview)}</strong>
