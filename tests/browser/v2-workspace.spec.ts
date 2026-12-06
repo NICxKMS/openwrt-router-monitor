@@ -527,8 +527,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(collector('Routing')).toContainText('Disabled by reported policy');
  await expect(page.getByText(maxCounter+' bytes (exact)',{exact:true})).toBeVisible();
  await expect(page.getByText('0 bytes (exact)',{exact:true})).toBeVisible();
- await expect(page.getByText('147573952589676.413 Mbps (measured interval)',{exact:true})).toBeVisible();
- await expect(page.getByText('0.000 Mbps (measured interval)',{exact:true})).toBeVisible();
+ await expect(page.getByText('≈147.57 Ebps (measured interval)',{exact:true})).toBeVisible();
+ await expect(page.getByText('0 Mbps (measured interval)',{exact:true})).toBeVisible();
  await expect(page.getByText('Some: 0 % · Full: Unknown',{exact:true})).toBeVisible();
  await expect(page.getByText(/3 queued records \(including pinned\)/)).toBeVisible();
  await expect(page.getByText(/Oldest queued record at capture: 123 s/)).toBeVisible();
@@ -552,6 +552,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.locator('summary').filter({hasText:'Display timezone:'}).click();
  await setPreferences(page,false);
  await page.getByRole('button',{name:/^View details:/}).first().click();
+ await page.getByText('Raw retained detail',{exact:true}).click();
  await expect(page.getByText(/"cores"/)).toBeVisible();
  await expect(page.getByRole('button',{name:'View CPU history',exact:true})).toBeVisible();
  expect(loaded('V2CollectorDetail')).toBe(true);
@@ -608,7 +609,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
  await expect(page.getByRole('region',{name:'History section'})).toBeFocused();
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
- const chart=page.getByRole('img',{name:'Historical % scatter chart'});
+ const chart=page.getByRole('img',{name:'Historical Observed CPU utilization · Full resolution scatter chart'});
  await expect(chart).toHaveAccessibleDescription(/1 numeric observations.*table below/);
  await expect(page.getByRole('region',{name:'Selected chart observation'})).toContainText('25 %');
  const localReads=historyReads;
@@ -642,7 +643,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(/Interval-weighted CPU: 30/)).toBeVisible();
  const beforeMetric=historyReads;
  await page.getByLabel('Chart metric').selectOption('weighted');
- await expect(page.getByRole('img',{name:'Historical % scatter chart'})).toHaveAccessibleDescription(/Plot range 30 to 30/);
+ await expect(page.getByRole('img',{name:'Historical Interval-weighted CPU utilization · Monthly scatter chart'})).toHaveAccessibleDescription(/Plot range 30 to 30/);
  expect(historyReads).toBe(beforeMetric);
  const fullBefore=rollupFullReads,deltaBefore=rollupDeltaReads;
  await page.getByRole('button',{name:'Earlier',exact:true}).click();
@@ -682,7 +683,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const beforePastRefresh=historyReads;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect.poll(()=>historyReads).toBe(beforePastRefresh+1);
+ const beforeDraftResolution=historyReads;
  await page.getByLabel('Resolution').selectOption('raw');
+ expect(historyReads).toBe(beforeDraftResolution);
+ await expect(page.getByText(/Loaded resolution: Hourly/)).toBeVisible();
+ await page.getByRole('button',{name:'Apply range',exact:true}).click();
  await expect(page.getByText(/Selected full resolution/)).toBeVisible();
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
  await page.getByLabel('History period').selectOption('window');
@@ -691,7 +696,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(/18446744073709551615 B/)).toBeVisible();
  const beforeUpload=historyReads;
  await page.getByLabel('Chart metric').selectOption('secondary');
- await expect(page.getByRole('img',{name:'Historical upload bytes scatter chart'})).toHaveAccessibleDescription(/Plot range 0 to 0/);
+ await expect(page.getByRole('img',{name:'Historical Recorded upload bytes · Full resolution scatter chart'})).toHaveAccessibleDescription(/Exact recorded range 0 to 0 B/);
  expect(historyReads).toBe(beforeUpload);
  const downloaded=page.waitForEvent('download');
  await page.getByRole('button',{name:'Export page JSON'}).click();
@@ -703,13 +708,13 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'History upload and exact export');
  await page.getByLabel('Metric',{exact:true}).selectOption('wifi');
  await page.getByLabel('Resolution').selectOption('hour');
- await expect(page.getByRole('img',{name:'Historical Weakest reported radio mean signal scatter chart'})).toHaveAccessibleDescription(/Plot range -70 to -70 dBm.*1 numeric observations/);
+ await expect(page.getByRole('img',{name:'Historical Weakest reported radio mean signal · Hourly scatter chart'})).toHaveAccessibleDescription(/Plot range -70 to -70 dBm.*1 numeric observations/);
  await expect(page.getByText(/2 \/ 3 accepted observations with numeric value/)).toBeVisible();
  await expect(page.getByText(/1 \/ 3 accepted observations with numeric value/)).toBeVisible();
  await expect(page.getByText(/1 \/ 3 observations marked valid/)).toBeVisible();
  const richReads=historyReads;
  await page.getByLabel('Chart metric').selectOption('secondary');
- await expect(page.getByRole('img',{name:'Historical Highest reported channel busy interval scatter chart'})).toHaveAccessibleDescription(/Plot range 0 to 0 %.*1 numeric observations/);
+ await expect(page.getByRole('img',{name:'Historical Highest reported channel busy interval · Hourly scatter chart'})).toHaveAccessibleDescription(/Plot range 0 to 0 %.*1 numeric observations/);
  expect(historyReads).toBe(richReads);
  await audit(page,'Wi-Fi historical summaries with independent coverage');
  await page.getByLabel('Resolution').selectOption('raw');
@@ -834,6 +839,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Browse event pages'}).click();
  await expect(page.getByText(/fixture log/)).toBeVisible();
  await openLegacyView(page,'Usage');
+ await page.getByText('Change period type or ledger',{exact:true}).click();
  await page.getByRole('button',{name:'Billing cycle',exact:true}).click();
  await expect(page.getByText(/2026-11-08 → 2026-12-08/)).toBeVisible();
  await expect(page.getByText('2.0 h',{exact:true})).toBeVisible();
@@ -935,6 +941,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption(section);
   expect(archiveReads).toBe(before);
   await legacy.getByRole('button',{name:'Read first archive page'}).click();
+  await legacy.getByRole('button',{name:'Inspect record 1',exact:true}).click();
   const literal=legacy.getByLabel('Exact original telemetry record, row 1');
   await expect(literal).toBeVisible();
   await expect.poll(() => literal.textContent()).toBe(record);
@@ -968,7 +975,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Cancel request'}).click();
  await expect(page.getByRole('region',{name:/^System diagnostic /}).filter({hasText:'Cancelled'})).toBeVisible();
  expect(loaded('V2Diagnostics')).toBe(true);
- await page.getByRole('region',{name:'System diagnostic '+diagComplete}).getByRole('button',{name:'View result',exact:true}).click();
+ await page.getByRole('region',{name:'System diagnostic '+diagComplete}).getByRole('button',{name:'Inspect retained result',exact:true}).click();
  await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
  await page.getByText('Raw retained detail',{exact:true}).click();
  const diagnosticScroll=page.getByRole('region',{name:'Raw retained detail scroll area'});
@@ -986,7 +993,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Diagnostics with populated result');
  expect(packageResultReads).toBe(0);
  const packageJob=page.getByRole('region',{name:'Installed packages diagnostic '+diagPackages});
- await packageJob.getByRole('button',{name:'View result',exact:true}).click();
+ await packageJob.getByRole('button',{name:'Inspect retained result',exact:true}).click();
  const packageView=packageJob.getByRole('region',{name:'Installed-package inventory'});
  await expect(packageView.getByText('2 reported of 3 installed packages.')).toBeVisible();
  await expect(packageView.getByText('1:1.37.0-r2',{exact:true})).toBeVisible();
@@ -1274,19 +1281,21 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(paths.filter(p=>p.includes('/rpc/owner_overview')).length).toBe(sharedOverviewReads);
  await primary.getByRole('button',{name:'Usage',exact:true}).click();
  await expect(page.locator('.product-usage-leading .billing-total')).toBeVisible();
- expect(await page.locator('.product-usage-leading').evaluate(e=>e.getBoundingClientRect().top)<await page.getByRole('region',{name:'Billing period and ledger controls'}).evaluate(e=>e.getBoundingClientRect().top)).toBe(true);
+ await expect(page.getByText('Change period type or ledger',{exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'Billing period and ledger controls'})).toBeHidden();
  await audit(page,'Product Usage period');
  await page.getByRole('button',{name:'Daily history',exact:true}).click();
  await expect(page.getByRole('region',{name:'Daily usage history'})).toBeVisible();
  await expect(page.getByRole('region',{name:'Daily usage table scroll area'})).toBeVisible();
  await expect(page.getByRole('region',{name:'Selected daily usage'})).toBeVisible();
  const days=page.locator('.product-daily-row');
- if(await page.getByRole('button',{name:/^Show all \d+ days$/}).count()){
-  await expect(days).toHaveCount(7);
-  await page.getByRole('button',{name:/^Show all \d+ days$/}).click();
-  expect(await days.count()).toBeGreaterThan(7);
+ if(await page.getByRole('button',{name:'Show last seven days'}).count()){
+  const fullDays=await days.count();
+  expect(fullDays).toBeGreaterThan(7);
   await page.getByRole('button',{name:'Show last seven days'}).click();
   await expect(days).toHaveCount(7);
+  await page.getByRole('button',{name:/^Show all \d+ days$/}).click();
+  await expect(days).toHaveCount(fullDays);
  }
  await audit(page,'Product Usage daily');
  await page.getByRole('button',{name:'Imported archive',exact:true}).click();
