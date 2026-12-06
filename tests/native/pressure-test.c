@@ -65,5 +65,12 @@ int main(void){
     assert(nv_pressure_softnet(malformed,sizeof malformed-1,&all_bad));
     assert(all_bad.softnet_read&&all_bad.core_count==0&&all_bad.invalid_rows==1&&all_bad.omitted_rows==0);
     emit(&all_bad,NULL,8193);
+    // A mixed valid+malformed softnet source retains independently valid
+    // per-CPU gauges; one rejected sibling is not a complete loss.
+    struct nv_pressure partial_bad={.source_ms=20000};
+    const char mixed[]="00000064 0000000a 0000000a 0 0 0 0 0 0 00000010 00000002 00000004 00000000 00000001 00000003\nbad row\n";
+    assert(nv_pressure_softnet(mixed,sizeof mixed-1,&partial_bad));
+    assert(partial_bad.softnet_read&&partial_bad.core_count==1&&partial_bad.invalid_rows==1&&partial_bad.core[0].counter[0].value==100);
+    emit(&partial_bad,NULL,8193);
     return 0;
 }
