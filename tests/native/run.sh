@@ -95,6 +95,11 @@ pressure_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wi
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${pressure_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure"
 "$out/pressure" > "$out/pressure.jsonl"
 node --import tsx "$tests/pressure-validate.mts" < "$out/pressure.jsonl"
+# Real source-shaped mutation corpus: exact-length, nonterminated proc/kernel
+# text under sanitizers. Reuse already compiled pressure objects, no extra SDK.
+pressure_fault_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/pressure-fault-test.c")
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${pressure_fault_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure-fault"
+"$out/pressure-fault"
 task_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/process-cpu-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${task_sources[@]}" "${json_libs[@]}" -lm -o "$out/tasks"
 "$out/tasks" > "$out/tasks.jsonl"
