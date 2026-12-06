@@ -78,6 +78,10 @@ host_cc "${flags[@]}" "${san[@]}" -- "$src/core.c" "$src/clock.c" "$src/readers.
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
 "$out/wire" > "$out/items.jsonl"
 node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
+health_sources=("$src/core.c" "$src/health.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$tests/health-coverage-test.c")
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${health_sources[@]}" "${json_libs[@]}" -lm -o "$out/health-coverage"
+"$out/health-coverage" > "$out/health-coverage.jsonl"
+node --import tsx "$tests/health-coverage-validate.mts" < "$out/health-coverage.jsonl"
 uplink_core_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/uplink-core-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${uplink_core_sources[@]}" "${json_libs[@]}" -lm -o "$out/uplink-core"
 "$out/uplink-core" > "$out/uplink-core.jsonl"

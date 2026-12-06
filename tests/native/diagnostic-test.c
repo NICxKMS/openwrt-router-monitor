@@ -125,7 +125,13 @@ int main(int argc,char **argv){
     job.kind=NV_DIAG_EDMA;
     assert(nv_diagnostic_start(&d,&job,5)&&busy);wait_done();emit_and_receipt(4,false,true);
     assert(!unlinkat(stats,"tx_ring_stats",0)&&!close(stats)&&!unlinkat(ed,"stats",AT_REMOVEDIR)&&!close(ed)&&!unlinkat(dbg,"edma",AT_REMOVEDIR));
-    assert(completed==8&&q.state.reserved[3]==8&&!q.poisoned&&nv_spool_audit(&q));
+    // A timed-out EDMA helper is an unavailable diagnostic snapshot, not
+    // an observed zero and not evidence that the EDMA feature is absent.
+    d.debug_root="/hang";
+    assert(nv_diagnostic_start(&d,&job,6)&&busy);
+    assert(!uloop_timeout_set(&d.deadline,10));
+    wait_done();emit_and_receipt(4,true,true);
+    assert(completed==9&&q.state.reserved[3]==9&&!q.poisoned&&nv_spool_audit(&q));
     nv_spool_close(&q);uloop_done();assert(!unlinkat(dbg,"qm",0)&&!close(dbg)&&!unlinkat(fd,"debug",AT_REMOVEDIR));
     DIR *dir=fdopendir(sp);assert(dir);struct dirent *e;
     while((e=readdir(dir)))if(strcmp(e->d_name,".")&&strcmp(e->d_name,".."))assert(!unlinkat(dirfd(dir),e->d_name,0));
