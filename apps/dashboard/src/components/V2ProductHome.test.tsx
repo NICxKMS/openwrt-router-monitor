@@ -129,3 +129,25 @@ it('makes a known disabled internet probe explicit without suggesting the router
  rerender(<EvidenceStatus overview={overviewSchema.parse(o)} current go={vi.fn()} compact/>);
  expect(screen.getByRole('button',{name:/Internet probe/}).textContent).toMatch(/disabled/i);
 });
+
+
+it('does not badge an estimated source clock as a confirmed current CPU observation',()=>{
+ const o=fixture(),go=vi.fn();
+ o.cadence!.streams.cpu={sample_ms:10000,publish_ms:60000,points:0};
+ o.live!.summary.cpu={revision:'2',producer_key:'1',source_ms:60000,policy_revision:1,
+  effective_at:at,clock_quality:1,status:1,values:{cpu_pct:32.5}};
+ const {rerender}=render(<VitalSummary overview={o} current go={go}/>);
+ const row=screen.getByRole('button',{name:'View CPU history'}).closest('.product-vital')!;
+ const badge=row.querySelector('.product-vital-provenance')!;
+ expect(row.textContent).toContain('32.5'); // value was reported, timing was not certain
+ expect(badge.getAttribute('data-current')).toBeNull();
+ expect(badge.textContent).toMatch(/estimated observation time/i);
+ o.live!.summary.cpu.clock_quality=2;
+ rerender(<VitalSummary overview={o} current go={go}/>);
+ expect(badge.getAttribute('data-current')).not.toBeNull();
+ expect(badge.textContent).toMatch(/Reported 0s before snapshot/);
+ o.live!.summary.cpu.clock_quality=0;
+ rerender(<VitalSummary overview={o} current go={go}/>);
+ expect(badge.getAttribute('data-current')).toBeNull();
+ expect(badge.textContent).toMatch(/clock uncertain/i);
+});

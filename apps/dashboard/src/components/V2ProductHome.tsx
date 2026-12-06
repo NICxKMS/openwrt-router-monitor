@@ -68,7 +68,10 @@ export function VitalSummary({overview,area='all',current,go}:{overview:Overview
  ].filter(m=>area==='all'||(area==='network'?m.stream==='traffic':m.stream!=='traffic'));
  const renderMetric=(m:typeof metrics[number])=>{
   const state=observationState(overview,m.stream);
-  const normal=current&&state.quality==='Valid'&&state.freshness==='within reported publication window'&&state.policy==='enabled';
+  const timingReady=current&&state.quality==='Valid'&&state.freshness==='within reported publication window'&&state.policy==='enabled';
+  // Estimated source timestamps are observations, not verified current age.
+  const normal=timingReady&&state.observation?.clock_quality===2;
+  const timeEstimated=timingReady&&state.observation?.clock_quality===1;
   return <div className="product-vital" data-stream={m.stream} data-direction={'direction' in m?m.direction:undefined} key={m.id}>
    <div className="product-vital-head">
     <Button className="product-icon-link" variant="ghost" aria-label={"View "+m.name+" history"} onClick={()=>go({page:"Explore",stream:m.stream,...("chartMetric" in m?{chartMetric:m.chartMetric}:{})})}><span className="ops-vital-label"><m.icon size={17} aria-hidden="true"/> {m.name}</span><ArrowUpRight size={17} aria-hidden="true"/></Button>
@@ -76,7 +79,7 @@ export function VitalSummary({overview,area='all',current,go}:{overview:Overview
    <strong data-unavailable={m.value==="Not reported"||m.value==="—"||undefined}>{m.value==="—"?"Not reported":m.value}</strong>{"rawBytes" in m&&m.rawBytes!=null&&duration!==null&&<span className="small muted ops-exact-rate"><span className="ops-exact-byte-scroll" role="region" aria-label={m.name+" exact interval bytes"} tabIndex={0}><span className="ops-exact-byte-token">{m.rawBytes} B</span></span><span>Over {duration} s (exact interval)</span></span>}
    {"gauge" in m&&m.gauge!=null&&<progress className="product-vital-meter" data-confirmed={normal||undefined} max={100} value={m.gauge} aria-label={m.id==="available-memory"?"Available share of managed RAM":"CPU utilization"}/>}
    {!("rawBytes" in m&&m.rawBytes!=null&&duration!==null)&&<span className="small muted">{m.hint}</span>}
-   <span className="small muted product-vital-provenance" data-current={normal||undefined}>{normal?'Reported '+(state.ageMs===null?'at unknown time':state.ageMs<60000?Math.floor(state.ageMs/1000)+'s before snapshot':Math.floor(state.ageMs/60000)+'m before snapshot'):state.quality+' · '+(state.policy==='disabled'?'Disabled by reported policy':state.freshness)+(current?'':' · retained read')}</span>
+   <span className="small muted product-vital-provenance" data-current={normal||undefined}>{normal?'Reported '+(state.ageMs===null?'at unknown time':state.ageMs<60000?Math.floor(state.ageMs/1000)+'s before snapshot':Math.floor(state.ageMs/60000)+'m before snapshot'):timeEstimated?'Valid · estimated observation time · current timing unconfirmed':state.quality+' · '+(state.policy==='disabled'?'Disabled by reported policy':state.freshness)+(current?'':' · retained read')}</span>
   </div>;
  };
  return <section className="product-vitals" data-area={area} aria-label="Current measurements">
