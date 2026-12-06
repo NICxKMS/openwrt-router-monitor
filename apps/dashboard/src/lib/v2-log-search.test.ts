@@ -44,6 +44,24 @@ describe('bounded frozen retained event search',()=>{
   const result=await scanRetainedLogs(vi.fn().mockResolvedValue(page([a,b])),filter,signal());
   expect(result.scanned).toBe(2);
  });
+ it('fails closed on invalid owner effective_at or continuation civil timestamps before advancing a frozen scan',async()=>{
+  for(const invalid of ['2026-02-30T00:00:01Z','2026-04-31T00:00:01+05:30','2026-12-06T00:00:01','2026-12-06T00:00:01+24:00']){
+   const malformed={...row(1,'needle'),effective_at:invalid},load=vi.fn().mockResolvedValue(page([malformed]));
+   await expect(scanRetainedLogs(load,filter,signal())).rejects.toThrow(/Invalid log history order/);
+   expect(load).toHaveBeenCalledTimes(1);
+   const cursor={cursor:{at:invalid,producer:'9007199254740993',seq:1},revision:'9',epoch:'10',scanned:1};
+   const untouched=vi.fn();
+   await expect(scanRetainedLogs(untouched,filter,signal(),cursor)).rejects.toThrow(/Invalid log search continuation/);
+   expect(untouched).not.toHaveBeenCalled();
+  }
+ });
+ it('accepts authentic leap-day microsecond offset chronology without collapsing correct cursors',async()=>{
+  const first={...row(9,'needle'),effective_at:'2024-02-29T05:30:00.000001+05:30'};
+  const second={...row(1,'needle'),effective_at:'2024-02-29T00:00:00.000002Z'};
+  const got=await scanRetainedLogs(vi.fn().mockResolvedValue(page([first,second])),filter,signal());
+  expect(got.rows).toEqual([first,second]);
+  expect(got.scanned).toBe(2);
+ });
  it('stops on cancellation before a continuation read',async()=>{
   const controller=new AbortController();
   const load=vi.fn(async()=>{controller.abort();return page([row(1)],true);});
