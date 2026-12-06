@@ -49,6 +49,7 @@ it('reports missing pressure baselines and per-CPU IRQ identity without inventin
  expect(screen.getByText('Memory activity source unavailable.')).toBeTruthy();
  expect(screen.getByText('Network CPU source unavailable.')).toBeTruthy();
  rerender(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['100','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ screen.getByText('Exact interrupt interval rows').closest('details')!.open=true;
  const irq=within(screen.getByRole('table',{name:'Network interrupt interval counts'}));
  expect(irq.getByRole('columnheader',{name:'CPU 3'})).toBeTruthy();
  expect(within(irq.getByRole('row',{name:/100 DP_EXT_IRQ/})).getAllByText('Not reported')).toHaveLength(2);
@@ -96,6 +97,8 @@ it('shows measured zero and missing values in compact charts without fabricating
 });
 it('exposes cumulative IRQ counters without converting exact uint64 strings',()=>{
  render(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['18446744073709551615','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ expect(screen.getByText(/IRQ window: Not reported;/)).toBeTruthy();
+ screen.getByText('Exact interrupt interval rows').closest('details')!.open=true;
  expect(within(screen.getByRole('table',{name:'Network interrupt interval counts'})).getAllByText('Not reported')).toHaveLength(2);
  screen.getByText('Cumulative interrupt counters (exact)').click();
  expect(within(screen.getByRole('table',{name:'Cumulative interrupt counts'})).getByText('18446744073709551615')).toBeTruthy();
@@ -376,4 +379,19 @@ it('uses compact absent-path rows without conflating absent, unavailable and mea
  expect(outcomes.getByText('dns')).toBeTruthy();
  expect(table.queryByRole('rowheader',{name:'dns'})).toBeNull();
  expect(outcomes.getAllByText('Not reported').length).toBeGreaterThan(1);
+});
+
+it('keeps reported IRQ intervals in an explicit native locally scrollable matrix',()=>{
+ render(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['100','0'],delta:[1,0]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:10,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ const region=screen.getByRole('region',{name:'Network interrupt interval counts table scroll area'});
+ expect(region.classList.contains('collector-wide-matrix')).toBe(true);
+ expect(region.tabIndex).toBe(0);
+ expect(within(region).getByRole('columnheader',{name:'CPU 3'})).toBeTruthy();
+ expect(within(region).getByText('0',{exact:true})).toBeTruthy();
+});
+it('places reported association evidence and client controls before radio filtering in the operational view',()=>{
+ render(<V2CollectorDetail productMode stream="wifi" detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32)}],survey:{}},{name:'wlan1',stations_available:true,stations:0,clients:[],survey:{}}]},wifi_uptime_s:10}}/>);
+ const evidence=screen.getByText(/1 reported radio associations/),clients=screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'}),radio=screen.getByLabelText('Search wireless interfaces');
+ expect(evidence.compareDocumentPosition(clients)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(clients.compareDocumentPosition(radio)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
