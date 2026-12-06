@@ -349,9 +349,10 @@ function makeStatusPanel(initial,config) {
     var bar=E('progress',{'class':'nicx-queue','max':100,'aria-label':_('Allocated spool as share of limit')});
     var barLabel=E('p',{'class':'nicx-muted'},''),nativePanel=makeNativeHealthPanel();
     var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','queueMaintenance','scopeDiscard','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown. Native state allocation reports allocated tmpfs plus reserved status/PID space, not total RAM, heap, stack or process-tree memory.'))]);
-    var retainedMarked=false;
+    var retainedMarked=false,hadNativeStatus=false;
     function update(s){
         retainedMarked=false;
+        hadNativeStatus=!!(s&&s.protocol_version===2&&s.native===true);
         var h=healthState(s,config), now=finite(s&&s.router_uptime_s),stamp=finite(s&&s.status_uptime_s);
         s=stoppedV2Status(s)?{running:false,protocol_version:2,enrolled:s.enrolled}:s&&s.protocol_version===2&&s.native===true?s:{};
         if(!s.running){now=null;stamp=null;}
@@ -400,12 +401,12 @@ function makeStatusPanel(initial,config) {
     return {node:E('section',{'class':'cbi-section nicx-section'},[banner,actions,E('section',{'class':'nicx-evidence'},[E('h3',{'class':'nicx-section-heading'},_('Reported service and delivery evidence')),evidence]),E('div',{'class':'nicx-buffer'},[E('h3',{'class':'nicx-section-heading'},_('Upload and local buffer')),E('div',{'class':'nicx-allocation'},[allocation,bar,barLabel]),primary]),E('h3',{'class':'nicx-section-heading'},_('Collection and runtime')),advanced,cadence,nativePanel.node,E('p',{'class':'nicx-muted'},_('Router CPU, RAM, interfaces, sensors and optional package measurements are not returned by this local status RPC. See the monitoring dashboard for collected observations and their availability. Local collector timing is not proof of a measurement or upload.'))]),actions:actions,update:update,unavailable:function(message){nativePanel.unavailable();
         if(!retainedMarked){
             ['last','serviceAge'].forEach(function(key){
-                cells[key].textContent=_('%s (at last successful read; current age unknown)').format(cells[key].textContent);
+                cells[key].textContent=hadNativeStatus?_('%s (at last successful read; current age unknown)').format(cells[key].textContent):_('No usable native measurement reading');
             });
             cells.destination.textContent=_('Not currently verified; local status unavailable');
             retainedMarked=true;
         }
-        banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
+        banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=hadNativeStatus?_('Last successful readings are retained below. They are not live.'):_('No native measurements are available from the current status. Saved settings may still be shown.');freshness.textContent=_('Current status unavailable');}};
 }
 
 // Estimate planned work, not actual requests or bytes. Distinct deadlines
