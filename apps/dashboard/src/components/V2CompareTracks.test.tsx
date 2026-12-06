@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import {afterEach,it,expect,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen} from '@testing-library/react';
-import V2CompareTracks,{CompareControls} from './V2CompareTracks';
+import V2CompareTracks,{CompareControls,trackScalarLabel} from './V2CompareTracks';
 import {useState} from 'react';
 import type {ViewIntent} from '../lib/v2-view-intent';
 const trackState=vi.hoisted(()=>({memory:'error' as 'error'|'loading'|'ready'}));
@@ -52,4 +52,11 @@ it('does not collapse an editor if the user starts another draft while a track i
  trackState.memory='ready';view.rerender(<Harness/>);
  expect(details.open).toBe(true);
  expect((screen.getByLabelText('Comparison end (UTC, exclusive)') as HTMLInputElement).value).toBe('2026-11-03T00:00');
+});
+
+it('keeps tiny nonzero track means distinct from zero and missing',()=>{
+ expect(trackScalarLabel(.0001,'%')).toBe('0.0001 %');
+ expect(trackScalarLabel(-.0001,'%')).toBe('-0.0001 %');
+ expect(trackScalarLabel(0,'%')).toBe('0 %');
+ expect(trackScalarLabel(null,'%')).toBe('Not reported');
 });
