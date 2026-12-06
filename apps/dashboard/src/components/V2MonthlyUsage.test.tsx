@@ -32,6 +32,10 @@ describe('V2 monthly usage card',()=>{
   await screen.findByText(/2026-10-08 → 2026-11-08 \(end exclusive\)/,{selector:'.analytics-range'});
   const params=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)?.[0].split('?')[1]);
   expect(params.get('revision')).toBe('1');expect(params.get('reference')).toBe('2026-11-07T18:29:59.999Z');
+  const reads=vi.mocked(ownerApi).mock.calls.length;
+  openContext();fireEvent.click(screen.getByRole('button',{name:'Billing cycle'}));
+  expect(vi.mocked(ownerApi).mock.calls).toHaveLength(reads);
+  expect(screen.getByText(/2026-10-08 → 2026-11-08 \(end exclusive\)/,{selector:'.analytics-range'})).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'Return to current period'}));
   await screen.findByText(/2026-11-08 → 2026-12-08/,{selector:'.analytics-range'});
   expect(screen.getByRole('button',{name:'Current period'})).toHaveProperty('disabled',true);

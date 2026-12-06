@@ -161,6 +161,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   if(next===scope)return;setIncident(undefined);setScope(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
  }
  function choose(next:Mode){
+  if(next===mode)return;
   setIncident(undefined);setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
   try{localStorage.setItem('nicx-v2-usage:'+deviceId,next);}catch{}
  }
