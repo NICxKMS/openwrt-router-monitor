@@ -89,3 +89,17 @@ it('distinguishes reported zero per-stream counters from no reported stream coun
  expect(screen.getByText('12',{exact:true})).toBeTruthy();
  expect(screen.queryByRole('table',{name:'Per-stream counters (reported only)'})).toBeNull();
 });
+
+
+it('exposes focusable locally scrolling loss reasons and a phone cue only for measured nonzero source buckets',()=>{
+ const {rerender}=render(<V2Coverage detail={detail} labels={{traffic:'WAN traffic'}}/>);
+ const cue=screen.getByText('Scroll the per-stream loss table sideways to see all six reason counts.');
+ expect(cue.className).toContain('ops-loss-scroll-hint');
+ const region=screen.getByRole('region',{name:'Per-stream loss counters table scroll area'});
+ expect(region.tabIndex).toBe(0);
+ expect(region.style.overflowX).toBe('auto');
+ expect(within(region).getAllByRole('columnheader')).toHaveLength(7);
+ rerender(<V2Coverage detail={{...detail,coverage:{version:1,streams:{traffic:[0,0,0,0,0,0]}}}}/>);
+ expect(screen.queryByText('Scroll the per-stream loss table sideways to see all six reason counts.')).toBeNull();
+ expect(screen.queryByRole('region',{name:'Per-stream loss counters table scroll area'})).toBeNull();
+});

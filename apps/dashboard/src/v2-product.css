@@ -429,3 +429,7 @@
 /* Reported per-CPU queue gauges are independently readable before horizontal scrolling on phones. */
 .ops-softnet-gauge-preview{display:none}
 @media(max-width:600px){.ops-softnet-gauge-preview{display:block;margin:0;overflow-wrap:anywhere}}
+
+/* Reveal locally scrollable per-stream loss reasons without widening the phone page. */
+.ops-loss-scroll-hint{display:none}
+@media(max-width:600px){.ops-loss-scroll-hint{display:block;margin:0}}
