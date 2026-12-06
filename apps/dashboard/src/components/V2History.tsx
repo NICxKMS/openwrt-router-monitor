@@ -96,36 +96,40 @@ export function stepViewport(view:Viewport,action:'in'|'out'|'left'|'right'|'res
  const start=Math.max(0,Math.min(1-width,center-width/2));
  return {start,end:start+width};
 }
-function Plot({rows,stream,range,metric}:{rows:Row[];stream:string;range:{from:string;to:string};metric:ChartMetric}){
+function Plot({rows,stream,range,metric,tier}:{rows:Row[];stream:string;range:{from:string;to:string};metric:ChartMetric;tier:Tier}){
  const when=useDisplayTime(),zone=useDisplayZone();
  const [viewport,setViewport]=useState(fullViewport);
  const [selectedIdentity,setSelectedIdentity]=useState<string|null>(null);
- const all=useMemo(()=>rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({identity:r.bucket?'bucket:'+r.bucket:'observation:'+r.producer_key+':'+r.seq,t:Date.parse(r.effective_at??r.bucket??''),v:historyScalar(r,stream,metric),exact:historyDisplayValue(r,stream,metric)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v)),[rows,stream,metric]);
+ const all=useMemo(()=>rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({end:r.bucket_end,identity:r.bucket?'bucket:'+r.bucket:'observation:'+r.producer_key+':'+r.seq,t:Date.parse(r.effective_at??r.bucket??''),v:historyScalar(r,stream,metric),exact:historyDisplayValue(r,stream,metric)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v)),[rows,stream,metric]);
  const start=Date.parse(range.from),end=Date.parse(range.to),duration=end-start;
  const from=start+duration*viewport.start,to=start+duration*viewport.end;
  const points=useMemo(()=>all.filter(p=>p.t>=from&&p.t<to).sort((a,b)=>a.t-b.t),[all,from,to]);
  const matched=points.findIndex(p=>p.identity===selectedIdentity);
  const index=matched<0?points.length-1:matched,selected=points[index];
+ const selectionMissing=selectedIdentity!==null&&matched<0;
  const rich=richMetrics[stream];
  const definition=rich?.[metric==='secondary'?'secondary':'primary'];
  const unit=definition?.unit??(stream==='cpu'?(metric==='secondary'?'load average':'%'):stream==='memory'?(metric==='secondary'?'%':'KiB'):stream==='temperature'?'°C':metric==='secondary'?'upload bytes':'download bytes');
  if(!all.length)return <p>No numeric observations for this page.</p>;
  const actualMax=points.length?Math.max(...points.map(p=>p.v!)):0,actualMin=points.length?Math.min(...points.map(p=>p.v!)):0;
- const min=rich?actualMin:Math.min(actualMin,0),max=rich?actualMax:Math.max(actualMax,0);
+ const boundedPercent=(stream==='cpu'&&metric!=='secondary')||(stream==='memory'&&metric==='secondary');
+ const min=boundedPercent?Math.min(0,actualMin):rich?actualMin:Math.min(actualMin,0),max=boundedPercent?Math.max(100,actualMax):rich?actualMax:Math.max(actualMax,0);
+ const measure=definition?.label??(stream==='cpu'?(metric==='weighted'?'Interval-weighted CPU utilization':metric==='secondary'?'One-minute load average':tier==='raw'?'Observed CPU utilization':'CPU sample mean'):stream==='memory'?(metric==='secondary'?'Used memory share':'Available memory'):stream==='traffic'?(metric==='secondary'?'Recorded upload bytes':'Recorded download bytes'):metricLabels[stream]);
  const low=rich&&min===max?min-1:min,span=rich&&min===max?2:Math.max(max-min,1);
- const tickFormat=new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',...(to-from<=3*86400000?{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}:{year:'numeric'})});
+ const tickFormat=new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',...(to-from<=3*86400000?{hour:'2-digit',minute:'2-digit',...(to-from<240000?{second:'2-digit' as const}:{}),hourCycle:'h23'}:{year:'numeric'})});
  const controls=[['in','Zoom in',viewport.end-viewport.start<=1/16],['out','Zoom out',viewport.start===0&&viewport.end===1],['left','Pan earlier',viewport.start===0],['right','Pan later',viewport.end===1],['reset','Reset chart zoom',viewport.start===0&&viewport.end===1]] as const;
- return <section className="analytics-instrument stack" aria-label="Historical chart and inspection"><div className="analytics-heading"><div><h3>{definition?.label??metricLabels[stream]}</h3><p className="small muted">{unit} · reported numeric measurements only (missing values are not zero){stream==='traffic'?' · chart values rounded to JavaScript numeric precision; exact bytes below':''}</p></div><span className="analytics-count">{points.length} / {all.length} numeric points visible</span></div>
-  <div className="analytics-toolbar" role="group" aria-label="Chart viewport">{controls.map(([action,label,disabled])=><Button key={action} disabled={disabled} onClick={()=>{setSelectedIdentity(null);setViewport(v=>stepViewport(v,action));}}>{label}</Button>)}</div>
+ return <section className="analytics-instrument stack" aria-label="Historical chart and inspection"><div className="analytics-heading"><div><h3>{measure} · {labels[tier]}</h3><p className="small muted">{unit} · reported numeric measurements only (missing values are not zero){stream==='traffic'?' · recorded volume per '+(tier==='raw'?'reported interval':'full UTC bucket')+'. Unequal durations do not establish different rates; approximate chart, exact bytes below':''}</p></div><span className="analytics-count">{points.length} / {all.length} numeric points visible</span></div>
+  <div className="analytics-toolbar" role="group" aria-label="Chart viewport">{controls.map(([action,label,disabled])=><Button key={action} disabled={disabled} onClick={()=>{setViewport(v=>stepViewport(v,action));}}>{label}</Button>)}</div>
   <p className="small muted" role="status">Chart viewport: {when(from)} → {when(to)} (end exclusive). Zoom and pan change only this plot, not the loaded page, table or export.</p>
-  {points.length?<><V2PlotFrame label={'Historical '+(definition?.label??unit)+' scatter chart'} summaryId="v2-chart-summary" xMin={from} xMax={to} yMin={low} yMax={low+span} xLabel={v=>tickFormat.format(v)} yUnit={unit} compact={points.length<=2}>
+  {points.length?<><V2PlotFrame label={'Historical '+measure+' · '+labels[tier]+' scatter chart'} summaryId="v2-chart-summary" xMin={from} xMax={to} yMin={low} yMax={low+span} xLabel={v=>tickFormat.format(v)} yUnit={unit} integer={stream==='traffic'} byteAxis={stream==='traffic'} compact={points.length<=2}>
    {({x,y})=>points.map((p,i)=><circle key={p.identity} cx={x(p.t)} cy={y(p.v!)} r={i===index?5:3} fill={stream==='traffic'&&metric==='secondary'?'var(--chart-secondary)':'var(--chart-primary)'} stroke={i===index?'currentColor':'none'} strokeWidth={i===index?1.5:0} onClick={()=>setSelectedIdentity(p.identity)}><title>{when(p.t)}: {p.exact} {unit}</title></circle>)}
   </V2PlotFrame>
-  {selected&&<section className="monitor-point-inspector" aria-label="Selected chart observation"><div><span className="small muted">Observation {index+1} of {points.length}</span><strong>{selected.exact} {unit}</strong><time dateTime={new Date(selected.t).toISOString()}>{when(selected.t)}</time></div>
-   {points.length>1&&<label>Inspect observation <input className="monitor-observation-slider" type="range" min={0} max={points.length-1} step={1} value={index} aria-valuetext={when(selected.t)+': '+selected.exact+' '+unit} onChange={e=>setSelectedIdentity(points[e.currentTarget.valueAsNumber]?.identity??null)}/></label>}
+  {selectionMissing&&<p className="small muted">Previously selected observation is outside this viewport or no longer in the loaded page. Showing the last visible observation.</p>}
+  {selected&&<section className="monitor-point-inspector" aria-label="Selected chart observation"><div><span className="small muted">Observation {index+1} of {points.length}</span><strong>{selected.exact} {unit}</strong><time dateTime={new Date(selected.t).toISOString()}>{when(selected.t)}</time><span className="small muted">{selected.identity.startsWith('bucket:')?<>Full bucket{selected.end?' ends '+when(selected.end)+' (exclusive) · '+((Date.parse(selected.end)-selected.t)/86400000).toLocaleString()+' elapsed days':''}</>:'Producer / record: '+selected.identity.replace('observation:','').replace(':',' / ')}</span></div>
+   {points.length>1&&<label>Inspect observation <input className="monitor-observation-slider" type="range" min={0} max={points.length-1} step={1} value={index} aria-valuetext={'Observation '+(index+1)+' of '+points.length+' · '+when(selected.t)+': '+selected.exact+' '+unit} onChange={e=>setSelectedIdentity(points[e.currentTarget.valueAsNumber]?.identity??null)}/></label>}
    <p className="small muted">Inspect only the loaded numeric observations. The table preserves the full retained records.</p>
   </section>}
-  <p id="v2-chart-summary" className="small muted">Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}. {points.length} numeric observations. {points.length===1?'Single observation; no continuity inferred. ':''}The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></>:<p>No numeric observations in this chart viewport. Pan or reset to inspect other loaded points.</p>}</section>;
+  <p id="v2-chart-summary" className="small muted">{stream==='traffic'?<>Exact recorded range {points.reduce((a,p)=>BigInt(p.exact)<BigInt(a)?p.exact:a,points[0].exact)} to {points.reduce((a,p)=>BigInt(p.exact)>BigInt(a)?p.exact:a,points[0].exact)} B; approximate linear plot, coincident marks may overlap.</>:<>Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}.{boundedPercent?' Percentage scale includes 0–100%.':''}</>} {points.length} numeric observations. {points.length===1?'Single observation; no continuity inferred. ':''}The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></>:<p>No numeric observations in this chart viewport. Pan or reset to inspect other loaded points.</p>}</section>;
 }
 const severityNames=['Emergency','Alert','Critical','Error','Warning','Notice','Info','Debug'];
 function Value({r,stream}:{r:Row;stream:string}){
@@ -152,9 +156,9 @@ function ObservationDetail({id,stream,row,onSelectedHistory}:{id:string;stream:s
  return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data} labels={metricLabels} onSelectedHistory={onSelectedHistory}/></Suspense>
  {q.data!=null&&!q.refreshError&&!q.refreshing&&(['json','csv'] as const).map(format=><Button key={format} onClick={()=>{try{downloadV2Export({device:id,kind:stream+'-detail',timezone:'UTC',metadata:{display_timezone:displayZone,producer_key:row.producer_key,seq:row.seq,effective_at:row.effective_at,clock_quality:row.clock_quality,status:row.status}},[{...row,detail:q.data}],format);setExportError('');}catch(e){setExportError(actionError(e));}}}>Export selected detail {format.toUpperCase()}</Button>)}{exportError&&<p role="alert">{exportError}</p>}</QueryState>;
 }
-const HistoryTable=memo(function HistoryTable({rows,id,stream,events,tier,opened,setOpened,onSelectedHistory}:{rows:Row[];id:string;stream:string;events:boolean;tier:Tier;opened:string|null;setOpened:React.Dispatch<React.SetStateAction<string|null>>;onSelectedHistory?:SelectionOpen}){
+const HistoryTable=memo(function HistoryTable({rows,id,stream,events,tier,opened,setOpened,onSelectedHistory,refreshing=false}:{rows:Row[];id:string;stream:string;events:boolean;tier:Tier;opened:string|null;setOpened:React.Dispatch<React.SetStateAction<string|null>>;onSelectedHistory?:SelectionOpen;refreshing?:boolean}){
  const when=useDisplayTime();
- return !rows.length?<p>No retained observations in this range.</p>:<div className={events?"product-log-table":"analytics-table"} role="region" aria-label="History records table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table role={events?"table":undefined}><caption>Retained {events?'events':'observations'} in this page</caption><thead><tr><th scope="col">Observation time</th><th scope="col">{events?'Event':'Values'}</th></tr></thead><tbody>{rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{when(r.effective_at??r.bucket??'')}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {when(r.bucket_end)}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-label={(opened===r.producer_key+':'+r.seq?'Hide observation detail: ':'View observation detail: ')+when(r.effective_at??'')+' · record '+r.seq} aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r} onSelectedHistory={onSelectedHistory}/>}</>}</td></tr>)}</tbody></table></div>;
+ return !rows.length?<p>No retained observations in this range.</p>:<div className={events?"product-log-table":"analytics-table"} role="region" aria-label="History records table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table role={events?"table":undefined}><caption>Retained {events?'events':'observations'} in this page</caption><thead><tr><th scope="col">Observation time</th><th scope="col">{events?'Event':'Values'}</th></tr></thead><tbody>{rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{when(r.effective_at??r.bucket??'')}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {when(r.bucket_end)}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Producer {r.producer_key} · record {r.seq} · Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button disabled={refreshing} aria-label={(opened===r.producer_key+':'+r.seq?'Hide observation detail: ':'View observation detail: ')+when(r.effective_at??'')+' · record '+r.seq+' · observation '+(i+1)+' of '+rows.length} aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r} onSelectedHistory={onSelectedHistory}/>}</>}</td></tr>)}</tbody></table></div>;
 });
 const EMPTY_ROWS:Row[]=[];
 export default function V2History({id,events=false,refreshBucket=0,manualRefreshBucket=0,ownerId='',initial,onBookmark,onSelectedHistory}:{id:string;events?:boolean;refreshBucket?:number;manualRefreshBucket?:number;ownerId?:string;initial?:ViewIntent;onBookmark?:(view:ViewIntent)=>void;onSelectedHistory?:SelectionOpen}){
@@ -167,6 +171,8 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
  const [rangeMode,setRangeMode]=useState(seed?'custom':'window'),[requested,setRequested]=useState<HistoryRange|null>(seed?initial!.range!:null),[explicit,setExplicit]=useState<HistoryRange|null>(seed?.range??null);
  const [choice,setChoice]=useState<ResolutionChoice>(seed?initial!.tier??'auto':'raw'),[draft,setDraft]=useState({from:seed?initial!.range!.from.slice(0,16):'',to:seed?initial!.range!.to.slice(0,16):''}),[rangeError,setRangeError]=useState('');
  const [resume,setResume]=useState(0);
+ const [draftChoice,setDraftChoice]=useState<ResolutionChoice>(choice);
+ const [selectionNotice,setSelectionNotice]=useState('');
  const range=explicit??historyRange(tier,anchor,offset);
  const past=pastHistorySnapshot(range);
  useEffect(()=>{
@@ -205,20 +211,22 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   const r=await load();
   if(!signal.aborted){if(!r.error&&r.data)cache.put(scope,r.data as Result);else cache.clear();}
   return {data:r.data as Result|null,error:r.error};
- },[ownerId,id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch,page?.generation,searchMode,compareMode,reload],[manualRefreshBucket,resume,page||searchMode||compareMode||past?0:refreshBucket],!page&&!searchMode&&!compareMode);
- function reset(){setPage(null);setOpened(null);setExportError('');setBookmarkStatus('');setReload(v=>v+1);}
+ },[ownerId,id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch,page?.generation,searchMode,compareMode],[reload,manualRefreshBucket,resume,page||searchMode||compareMode||past?0:refreshBucket],!page&&!searchMode&&!compareMode);
+ function reset(){setSelectionNotice('');setPage(null);setOpened(null);setExportError('');setBookmarkStatus('');setReload(v=>v+1);}
+ function refreshRange(){setExportError('');setBookmarkStatus('');setReload(v=>v+1);}
  function current(){cache.delete(scope);setAnchor(new Date());setOffset(0);setRangeMode('window');setRequested(null);setExplicit(null);setChoice(tier);setRangeError('');reset();}
  function applyRange(next:HistoryRange,preference:ResolutionChoice,mode:string,metric=stream){
   const resolved=resolveHistoryRange(next,preference,new Date(),!events&&chartStreams.has(metric),events);
   if(!resolved){setRangeError(events?'Choose a positive UTC range of at most seven days.':'Choose a positive supported UTC range (raw: up to three days; rollups: at most 2,160 aligned buckets and twelve years).');return false;}
-  setRangeError('');setRequested(next);setExplicit(resolved.range);setTier(resolved.tier);setChoice(preference);setRangeMode(mode);setOffset(0);if(metric!==stream||chartMetric==='weighted'&&resolved.tier==='raw')setChartMetric('primary');reset();return true;
+  setRangeError('');setRequested(next);setExplicit(resolved.range);setTier(resolved.tier);setChoice(preference);setDraftChoice(preference);setDraft({from:next.from.slice(0,16),to:next.to.slice(0,16)});setRangeMode(mode);setOffset(0);if(metric!==stream||chartMetric==='weighted'&&resolved.tier==='raw')setChartMetric('primary');reset();return true;
  }
  function chooseRange(mode:string){
   if(mode==='window'){setRangeMode(mode);setRequested(null);setExplicit(null);setChoice(tier);setRangeError('');setOffset(0);reset();return;}
-  if(mode==='custom'){setDraft({from:range.from.slice(0,16),to:range.to.slice(0,16)});setRangeMode(mode);setRangeError('');return;}
+  if(mode==='custom'){const base=requested??range;setDraftChoice(choice);setDraft({from:base.from.slice(0,16),to:base.to.slice(0,16)});setRangeMode(mode);setRangeError('');return;}
   applyRange(relativeHistoryRange(Number(mode),new Date()),'auto',mode);
  }
  function changeResolution(next:ResolutionChoice){
+  if(rangeMode==='custom'){setDraftChoice(next);setRangeError('');return;}
   if(requested){applyRange(requested,next,rangeMode);return;}
   if(next==='auto'){applyRange(range,next,'custom');setDraft({from:range.from.slice(0,16),to:range.to.slice(0,16)});return;}
   setChoice(next);setTier(next);if(chartMetric==='weighted'&&next==='raw')setChartMetric('primary');setOffset(0);setRangeError('');reset();
@@ -234,12 +242,13 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
  }
  const invalid=!!query.data&&invalidated?.scope===scope&&invalidated.fence===historyFence(query.data)&&invalidated.revision===query.data.revision;
  const result=invalid?null:query.data;
+ useEffect(()=>{if(opened&&query.isCurrent&&!query.refreshing&&result&&!result.rows?.some(r=>r.producer_key+':'+r.seq===opened)){setOpened(null);setSelectionNotice('Previously opened observation is not present in the refreshed page.');}},[opened,query.isCurrent,query.refreshing,result]);
  return <Card className={events?undefined:"analytics-history"} title={events?'System events':'Historical telemetry'} description={events?'Grouped log messages and critical events. Each page is bound to one committed snapshot.':'Choose a resolution and move across UTC calendar-aligned periods. Overlapping storage tiers are never summed together.'}>
   {!events&&<Button aria-pressed={compareMode} onClick={()=>{setCompareMode(v=>!v);reset();}}>{compareMode?'Browse telemetry history':'Compare firmware boots'}</Button>}
   {!events&&compareMode?<Suspense fallback={<p role="status">Loading firmware comparison…</p>}><V2FirmwareCompare key={id} id={id}/></Suspense>:<>
   <div className="monitor-filter-grid analytics-filters">
    <label>{events?'Event stream':'Metric'} <select aria-label={events?'Event stream':'Metric'} value={stream} onChange={e=>changeStream(e.target.value)}>{(events?['logs','critical']:Object.keys(metricLabels)).map(s=><option key={s} value={s}>{metricLabels[s]??s}</option>)}</select></label>
-   {!events&&chartStreams.has(stream)&&<label>Resolution <select aria-label="Resolution" value={choice} onChange={e=>changeResolution(e.target.value as ResolutionChoice)}><option value="auto">Automatic (retention-aware)</option>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
+   {!events&&chartStreams.has(stream)&&<label>Resolution <select aria-label="Resolution" value={rangeMode==='custom'?draftChoice:choice} onChange={e=>changeResolution(e.target.value as ResolutionChoice)}><option value="auto">Automatic (retention-aware)</option>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
    {!events&&(['cpu','memory','traffic'].includes(stream)||!!richMetrics[stream]&&tier!=='raw')&&<label>Chart metric <select value={chartMetric} onChange={e=>setChartMetric(e.target.value as ChartMetric)}>
     <option value="primary">{richMetrics[stream]?.primary.label??(stream==='cpu'?(tier==='raw'?'CPU utilization':'CPU sample mean'):stream==='memory'?'Available memory':'Download bytes')}</option>
     <option value="secondary">{richMetrics[stream]?.secondary.label??(stream==='cpu'?'Load average (1 min)':stream==='memory'?'Used memory (%)':'Upload bytes')}</option>
@@ -254,10 +263,10 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
    {(events||chartStreams.has(stream))&&<option value="168">Last 7 days</option>}
    {!events&&chartStreams.has(stream)&&<><option value="720">Last 30 days</option><option value="2160">Last 90 days</option><option value="8760">Last 365 days</option></>}
    <option value="custom">Custom UTC range</option></select></label></div>
-  {rangeMode==='custom'&&<form className="monitor-form-row" onSubmit={e=>{e.preventDefault();const from=utcInput(draft.from),to=utcInput(draft.to);if(!from||!to){setRangeError('Enter valid UTC start and end times.');return;}applyRange({from,to},events||!chartStreams.has(stream)?'raw':choice,'custom');}}>
+  {rangeMode==='custom'&&<form className="monitor-form-row" onSubmit={e=>{e.preventDefault();const from=utcInput(draft.from),to=utcInput(draft.to);if(!from||!to){setRangeError('Enter valid UTC start and end times.');return;}applyRange({from,to},events||!chartStreams.has(stream)?'raw':draftChoice,'custom');}}>
    <label>Start (UTC) <Input type="datetime-local" required value={draft.from} onChange={e=>setDraft(v=>({...v,from:e.target.value}))}/></label>
    <label>End (UTC, exclusive) <Input type="datetime-local" required value={draft.to} onChange={e=>setDraft(v=>({...v,to:e.target.value}))}/></label>
-   <Button type="submit">Apply range</Button>
+   <Button type="submit">Apply range</Button><Button type="button" onClick={()=>{const base=requested??range;setDraft({from:base.from.slice(0,16),to:base.to.slice(0,16)});setDraftChoice(choice);setRangeError('');}}>Revert draft</Button><p className="small muted">Draft dates and resolution are not applied until Apply range. Loaded resolution: {labels[tier]}.</p>
   </form>}
   {rangeError&&<p role="alert">{rangeError}</p>}
   {requested&&<p className="small muted">{choice==='auto'?'Automatically selected ':'Selected '}{labels[tier].toLowerCase()}. {range.from!==requested.from||range.to!==requested.to?'Rollup bounds expanded to complete UTC calendar buckets.':'Exact requested bounds.'} No overlapping tiers are combined.</p>}
@@ -270,14 +279,15 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
    if(!parsed.range){setBookmarkStatus('This range cannot be bookmarked. Choose a supported completed time window.');return;}
    onBookmark(parsed);setBookmarkStatus('Address bar updated with the fixed UTC range and selected resolution. The loaded page is unchanged.');
   }}>Bookmark this history range</Button>{bookmarkStatus&&<p role="status">{bookmarkStatus}</p>}</div>}
-  <div className="analytics-toolbar" role="group" aria-label="History range"><Button disabled={!!explicit||rangeMode==='custom'} onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={!!explicit||rangeMode==='custom'||offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div></div>
+  <div className="analytics-toolbar" role="group" aria-label="History range"><Button disabled={!!explicit||rangeMode==='custom'} onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={!!explicit||rangeMode==='custom'||offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={refreshRange}>Refresh this range</Button><Button onClick={current}>Latest window</Button></div></div>
   {events&&<Button aria-pressed={searchMode} onClick={()=>{setSearchMode(v=>!v);reset();}}>{searchMode?'Browse event pages':'Search retained range'}</Button>}
   {events&&searchMode?<Suspense fallback={<p role="status">Loading search…</p>}><V2LogSearch key={scope} id={id} stream={stream} range={range}/></Suspense>:<QueryState {...query} loading={query.loading||invalid&&!query.refreshError&&!query.error} error={query.error||query.refreshError} refreshError={undefined}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={()=>{cache.clear();reset();}}>Restart history page</Button></p>:<>
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
    {result?.has_more&&<p className="notice warn">More observations are not loaded. This chart and table show only the current page, not the complete requested range. {result.rows?.length?<>Loaded {when(result.rows[0].effective_at)} through {when(result.rows.at(-1)?.effective_at)}.</>:null}</p>}
-   {!events&&chartStreams.has(stream)&&(!richMetrics[stream]||tier!=='raw')&&<Plot key={scope+":"+(page?.cursor.at??"first")+":"+(page?.cursor.producer??"")+":"+(page?.cursor.seq??"")} rows={result?.rows??EMPTY_ROWS} stream={stream} range={range} metric={chartMetric}/>}
+   {!events&&chartStreams.has(stream)&&(!richMetrics[stream]||tier!=='raw')&&<Plot key={scope+":"+(page?.cursor.at??"first")+":"+(page?.cursor.producer??"")+":"+(page?.cursor.seq??"")} rows={result?.rows??EMPTY_ROWS} stream={stream} range={range} metric={chartMetric} tier={tier}/>}
    {!events&&tier==='raw'&&stream!=='structural'&&<CadenceObservation rows={result?.rows??EMPTY_ROWS}/>}
-   <HistoryTable rows={result?.rows??EMPTY_ROWS} id={id} stream={stream} events={events} tier={tier} opened={opened} setOpened={setOpened} onSelectedHistory={onSelectedHistory}/>
+   {selectionNotice&&<p role="status">{selectionNotice}</p>}
+   <HistoryTable rows={result?.rows??EMPTY_ROWS} id={id} stream={stream} events={events} tier={tier} opened={query.isCurrent&&!query.refreshing?opened:null} setOpened={setOpened} refreshing={query.refreshing} onSelectedHistory={onSelectedHistory}/>
    <p className="small muted">{result?.rows?.length??0} records on this page · revision {result?.revision??'—'}</p>
    <div role="group" aria-label="Export selected history page">{(['csv','json'] as const).map(format=><Button key={format} disabled={!query.isCurrent||query.loading||query.refreshing||!!query.error||!!query.refreshError||!result?.rows?.length} onClick={()=>{try{
     if(!result?.rows?.length)return;

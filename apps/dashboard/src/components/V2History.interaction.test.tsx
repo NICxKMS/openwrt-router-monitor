@@ -1,0 +1,34 @@
+// @vitest-environment jsdom
+import {afterEach,it,expect,vi} from 'vitest';
+import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import V2History from './V2History';
+const rpc=vi.hoisted(()=>vi.fn());
+vi.mock('../lib/client',()=>({db:{schema:()=>({rpc})}}));
+afterEach(()=>{cleanup();vi.resetAllMocks()});
+it('keeps draft resolution and dates local until apply and refreshes the applied range',async()=>{
+ const base={revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows:[]};
+ rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:base,error:null})}));
+ render(<V2History id="fixture-device"/>);
+ await screen.findByText('No retained observations in this range.');
+ const first=rpc.mock.calls[0][1];
+ fireEvent.change(screen.getByLabelText('History period'),{target:{value:'custom'}});
+ fireEvent.change(screen.getByLabelText('Start (UTC)'),{target:{value:'2026-12-01T09:00'}});
+ fireEvent.change(screen.getByLabelText('End (UTC, exclusive)'),{target:{value:'2026-12-01T11:00'}});
+ fireEvent.change(screen.getByLabelText('Resolution'),{target:{value:'hour'}});
+ expect(rpc).toHaveBeenCalledTimes(1);
+ fireEvent.click(screen.getByRole('button',{name:'Apply range'}));
+ await waitFor(()=>expect(rpc).toHaveBeenCalledTimes(2));
+ await screen.findByText('No retained observations in this range.');
+ expect(rpc.mock.calls[1][0]).toBe('rollup_history');
+ expect(rpc.mock.calls[1][1]).toMatchObject({p_from:'2026-12-01T09:00:00.000Z',p_to:'2026-12-01T11:00:00.000Z',p_resolution:'hour'});
+ fireEvent.change(screen.getByLabelText('Resolution'),{target:{value:'day'}});
+ fireEvent.click(screen.getByRole('button',{name:'Refresh this range'}));
+ await waitFor(()=>expect(rpc).toHaveBeenCalledTimes(3));
+ expect(rpc.mock.calls[2][1]).toMatchObject({p_from:'2026-12-01T09:00:00.000Z',p_to:'2026-12-01T11:00:00.000Z',p_resolution:'hour'});
+ fireEvent.click(screen.getByRole('button',{name:'Revert draft'}));
+ expect((screen.getByLabelText('Resolution') as HTMLSelectElement).value).toBe('hour');
+ fireEvent.click(screen.getByRole('button',{name:'Latest window'}));
+ await waitFor(()=>expect(rpc).toHaveBeenCalledTimes(4));
+ expect(rpc.mock.calls[3][1].p_from).not.toBe('2026-12-01T09:00:00.000Z');
+ expect(first.p_from).toBeDefined();
+});

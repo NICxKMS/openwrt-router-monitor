@@ -43,17 +43,16 @@ export function selectedPoints(page:Page,metric:Metric):Point[]{
  });
  return points;
 }
-function Plot({page}:{page:Page}){
- const [metric,setMetric]=useState<Metric>(page.stream==='process_memory'?'cpu':'applied');
+function Plot({page,metric,setMetric}:{page:Page;metric:Metric;setMetric:(value:Metric)=>void}){
  const when=useDisplayTime(),zone=useDisplayZone();
  const choices: [Metric,string,string][]=page.stream==='process_memory'?[['cpu','CPU share of total capacity','%'],['memory','Complete charged service memory','bytes']]:[['applied','Reported applied bandwidth','bit/s'],['capacity','Separate capacity estimate','bit/s'],['average','Average tin delay','ms'],['peak','Peak tin delay','ms']];
  const choice=choices.find(x=>x[0]===metric)??choices[0];
- const points=selectedPoints(page,choice[0]),max=Math.max(1,...points.map(p=>p.value));
- const minTime=Math.min(...points.map(p=>p.t)),maxTime=Math.max(...points.map(p=>p.t));
+ const points=selectedPoints(page,choice[0]),max=choice[2]==='%'?100:Math.max(1,...points.map(p=>p.value));
+ const minTime=Date.parse(page.from),maxTime=Date.parse(page.to);
  return <section className="analytics-instrument stack" aria-label="Selected comparison plot"><div className="analytics-heading"><h3>Measured comparison</h3><span className="analytics-count">{points.length} points</span></div><label>Comparison metric <select value={choice[0]} onChange={e=>setMetric(e.target.value as Metric)}>{choices.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
   {points.length?<><div className="analytics-legend analytics-shape-legend">{page.selectors.map((v,i)=><span key={key(v)} data-series={i}>{label(v)}</span>)}</div><V2PlotFrame label={choice[1]+' scatter chart'} summaryId="selected-history-chart-summary" xMin={minTime} xMax={maxTime} yMin={0} yMax={max} yUnit={choice[2]} compact={points.length<=2} xLabel={v=>new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',...(maxTime-minTime<240000?{second:'2-digit'}:{}),hourCycle:'h23'}).format(v)}>
    {scale=>points.map((p,i)=>{const x=scale.x(p.t),y=scale.y(p.value);return p.index===0?<circle key={i} cx={x} cy={y} r="3" fill="var(--chart-primary)"><title>{label(page.selectors[p.index])}: {p.value} {choice[2]} at {when(p.t)}</title></circle>:<rect key={i} x={x-3} y={y-3} width="6" height="6" fill="var(--chart-secondary)"><title>{label(page.selectors[p.index])}: {p.value} {choice[2]} at {when(p.t)}</title></rect>;})}
-  </V2PlotFrame><p id="selected-history-chart-summary" className="small muted">{points.length} measured points · {choice[2]} · circles: {label(page.selectors[0])}{page.selectors.length===2?' · squares: '+label(page.selectors[1]):''}. Positions use observation effective time, not independent source capture time. No interpolated lines or joined intervals. Exact values and quality are in the table.</p></>:<p>No numeric measurements for this comparison metric in the loaded page.</p>}
+  </V2PlotFrame><p id="selected-history-chart-summary" className="small muted">{points.length} measured points · {choice[2]} · circles: {label(page.selectors[0])}{page.selectors.length===2?' · squares: '+label(page.selectors[1]):''}. The horizontal axis is the full requested window; only this loaded page is plotted. Unloaded time is not evidence of missing observations. Positions use observation effective time, not independent source capture time. No interpolated lines or joined intervals. Exact values and quality are in the table.</p></>:<p>No numeric measurements for this comparison metric in the loaded page.</p>}
  </section>;
 }
 export function SelectedHistoryRecords({page}:{page:Page}){
@@ -90,6 +89,8 @@ export function validateSelectedPage(data:unknown,selection:HistorySelection,ran
 export default function V2SelectedHistory({device,selection,onBack}:{device:string;selection:HistorySelection;onBack:()=>void}){
  const [draft,setDraft]=useState(()=>{const now=Date.now();return {from:dateInput(now-3600000),to:dateInput(now)};});
  const [loaded,setLoaded]=useState<{range:Range;page:Page}|null>(null);
+ const [metric,setMetric]=useState<Metric>(selection.stream==='process_memory'?'cpu':'applied');
+ const when=useDisplayTime();
  const range=loaded?.range??null,page=loaded?.page??null;
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
  const request=useRef<AbortController|null>(null);
@@ -126,7 +127,7 @@ export default function V2SelectedHistory({device,selection,onBack}:{device:stri
   <p>Selected: {selection.selectors.map(label).join(' / ')}</p><p className="small muted">{selection.stream==='process_memory'?'Charged cgroup memory is not additive with PSS. Partial measured subsets remain visible in the table but are not plotted as complete memory.':'Cumulative bytes are not throughput. Applied bandwidth, estimated capacity and delay are distinct; no counter subtraction or implied probe timing.'}</p>
   <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();void read();}}><div className="two-col"><label>From (UTC)<Input type="datetime-local" value={draft.from} onChange={e=>edit('from',e.target.value)} required/></label><label>To (UTC, exclusive)<Input type="datetime-local" value={draft.to} onChange={e=>edit('to',e.target.value)} required/></label></div><Button type="submit" disabled={busy}>Read first comparison page</Button></form>
   {busy&&<p role="status">Loading selected history…</p>}{error&&<p role="alert">{error}</p>}
-  {page&&<><p>Snapshot {page.revision} · {page.rows.length} retained observations in this page. {page.has_more?'More retained rows available.':'End of retained rows.'}</p>{page.rows.length?<><Plot key={page.stream+':'+page.revision+':'+page.cursor?.seq} page={page}/><SelectedHistoryRecords page={page}/></>:<p>No retained observations in this range.</p>}
+  {page&&<><p>Snapshot {page.revision} · {page.rows.length} retained observations in this page. {page.has_more?'More retained rows available.':'End of retained rows.'}</p>{page.rows.length?<><p className="small muted">Requested window: {when(page.from)} → {when(page.to)} (end exclusive). Loaded page: {when(page.rows[0].effective_at)} → {when(page.rows.at(-1)!.effective_at)}.</p><Plot page={page} metric={metric} setMetric={setMetric}/><SelectedHistoryRecords page={page}/></>:<p>No retained observations in this range.</p>}
    {page.has_more&&<Button disabled={busy} onClick={()=>void read(true)}>Next comparison page</Button>}
   </>}
  </Card>;
