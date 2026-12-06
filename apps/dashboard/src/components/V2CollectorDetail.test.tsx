@@ -544,3 +544,15 @@ it('preserves source-query-failed link error status independently of WireGuard p
  const row=screen.getByRole('table',{name:'Uplink and tunnel state'}).querySelector('tbody tr')!;
  expect(row.textContent).toContain('vpn');expect(row.textContent).toContain('3');expect(row.textContent).toContain('1');
 });
+
+it('explains empty kernel measurement families without treating missing rows as zero',()=>{
+ const reduced={page_kb:4,dt_ram_bytes:536870912,accounting_kb:{},kernel_kb:{},zones:[],free_blocks:[],swap:{},zram:[],sockets:{}};
+ const hardware={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:2};
+ const {rerender}=render(<V2CollectorDetail stream="hardware" detail={{...hardware,memory:reduced}}/>);
+ for(const message of ['Kernel memory gauges not reported; reason unknown.','Memory zone rows not reported; reason unknown.','Free-block distribution not reported; reason unknown.','Swap gauges not reported; swap presence and size unknown.','Compressed-swap device rows not reported; installation status unknown.','Socket accounting counters not reported; reason unknown.'])expect(screen.getByText(message)).toBeTruthy();
+ for(const caption of ['Kernel memory gauges (KiB)','Memory zones (pages)','Free block distribution','Swap gauges (KiB)','Compressed swap (bytes)','Socket accounting (kernel counters; memory in pages where reported)'])expect(screen.queryByRole('table',{name:caption})).toBeNull();
+ rerender(<V2CollectorDetail stream="hardware" detail={{...hardware,memory:{...reduced,swap:{total_kb:0,free_kb:0},sockets:{used:0}}}}/>);
+ expect(screen.getByRole('table',{name:'Swap gauges (KiB)'}).textContent).toContain('0');
+ expect(screen.getByRole('table',{name:'Socket accounting (kernel counters; memory in pages where reported)'}).textContent).toContain('0');
+ expect(screen.queryByText('Swap gauges not reported; swap presence and size unknown.')).toBeNull();
+});

@@ -309,14 +309,14 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
     {m.accounting_kb.counter_difference===undefined&&<p>Accounting residual unavailable; no unaccounted total can be inferred.</p>}
     <p>Counter difference is an accounting residual, not a measured owner or a leak. Page size: {fmt(m.page_kb)} KiB; device-tree RAM: {fmt(m.dt_ram_bytes)} bytes.</p>
     <details><summary>Detailed kernel memory and allocation</summary>
-     <Table caption="Kernel memory gauges (KiB)" columns={['Gauge','Value']} rows={Object.entries(m.kernel_kb)}/>
-     <Table caption="Memory zones (pages)" columns={['Zone','Free','Min','Low','High','Spanned','Present','Managed']} rows={m.zones.map(z=>[z.zone,z.free,z.min,z.low,z.high,z.spanned,z.present,z.managed])}/>
-     <Table caption="Free block distribution" columns={['Zone','Largest order','Block counts by order (starting at 0)']} rows={m.free_blocks.map(z=>[z.zone,z.largest_order,z.blocks_by_order.join(', ')])}/>
+     {Object.keys(m.kernel_kb).length?<Table caption="Kernel memory gauges (KiB)" columns={['Gauge','Value']} rows={Object.entries(m.kernel_kb)}/>:<p>Kernel memory gauges not reported; reason unknown.</p>}
+     {m.zones.length?<Table caption="Memory zones (pages)" columns={['Zone','Free','Min','Low','High','Spanned','Present','Managed']} rows={m.zones.map(z=>[z.zone,z.free,z.min,z.low,z.high,z.spanned,z.present,z.managed])}/>:<p>Memory zone rows not reported; reason unknown.</p>}
+     {m.free_blocks.length?<Table caption="Free block distribution" columns={['Zone','Largest order','Block counts by order (starting at 0)']} rows={m.free_blocks.map(z=>[z.zone,z.largest_order,z.blocks_by_order.join(', ')])}/>:<p>Free-block distribution not reported; reason unknown.</p>}
      {m.reservations?.length?<Table wide caption="Device-tree reservations (bytes)" columns={['Reservation ID','Name','Reported bytes','No map','Reusable']} rows={m.reservations.map(z=>[z.id??'Not reported',z.name,z.bytes,z.no_map===undefined?'Unknown':z.no_map,z.reusable===undefined?'Unknown':z.reusable])}/>:<p>Reservations not reported.</p>}
      {m.allocinfo?.length?<Table caption="Largest reported allocation sites" columns={['Site','Bytes','Allocations']} rows={m.allocinfo.map(z=>[z.name,z.allocated_bytes,z.allocations])}/>:<p>Allocation sites not reported.</p>}
-     <Table caption="Swap gauges (KiB)" columns={['Gauge','Value']} rows={Object.entries(m.swap)}/>
-     <Table caption="Compressed swap (bytes)" columns={['Device','Original','Compressed','Allocated','Limit','Peak']} rows={m.zram.map(z=>[z.name,z.original_bytes,z.compressed_bytes,z.allocated_bytes,z.limit_bytes,z.peak_bytes])}/>
-     <Table caption="Socket accounting (kernel counters; memory in pages where reported)" columns={['Protocol','Counter','Value']} rows={Object.entries(m.sockets).flatMap(([k,v])=>typeof v==='number'?[[k,'used',v]]:Object.entries(v??{}).map(([field,value])=>[k,field,value]))}/>
+     {Object.keys(m.swap).length?<Table caption="Swap gauges (KiB)" columns={['Gauge','Value']} rows={Object.entries(m.swap)}/>:<p>Swap gauges not reported; swap presence and size unknown.</p>}
+     {m.zram.length?<Table caption="Compressed swap (bytes)" columns={['Device','Original','Compressed','Allocated','Limit','Peak']} rows={m.zram.map(z=>[z.name,z.original_bytes,z.compressed_bytes,z.allocated_bytes,z.limit_bytes,z.peak_bytes])}/>:<p>Compressed-swap device rows not reported; installation status unknown.</p>}
+     {Object.keys(m.sockets).length?<Table caption="Socket accounting (kernel counters; memory in pages where reported)" columns={['Protocol','Counter','Value']} rows={Object.entries(m.sockets).flatMap(([k,v])=>typeof v==='number'?[[k,'used',v]]:Object.entries(v??{}).map(([field,value])=>[k,field,value]))}/>:<p>Socket accounting counters not reported; reason unknown.</p>}
     </details>
     {m.slab?.length?<Table caption="Largest reported slab caches (bytes)" columns={['Cache','Allocated','Active objects']} rows={m.slab.map(x=>[x.name,x.allocated_bytes,x.active_object_bytes])}/>:<p>Slab cache breakdown not reported.</p>}
    </>}
