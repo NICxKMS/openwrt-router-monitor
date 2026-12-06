@@ -18,7 +18,8 @@ export function V2RouterName({device,name,disabled,onSaved}:{device:string;name:
  const action=useAction('v2-router-name:'+device),busy=action.pending;
  const section=useRef<HTMLElement>(null),restore=useRef(false);
  const [confirmed,setConfirmed]=useState<{device:string;name:string}|null>(null);
- useEffect(()=>{if(editing)section.current?.querySelector<HTMLInputElement>('form input')?.focus();else if(restore.current&&!busy&&!disabled){restore.current=false;section.current?.querySelector<HTMLButtonElement>('button')?.focus();}},[editing,busy,disabled]);
+ useEffect(()=>{if(editing)section.current?.querySelector<HTMLInputElement>('form input')?.focus();},[editing]);
+ useEffect(()=>{if(!editing&&restore.current&&!busy&&!disabled){restore.current=false;section.current?.querySelector<HTMLButtonElement>('button')?.focus();}},[editing,busy,disabled]);
  async function save(){
   if(busy||disabled||!draft.trim()||draft.trim()===expected||expected!==name)return;
   const outcome=await action.run({pending:'Saving router name…',success:'Router name confirmed.'},async({signal})=>{
@@ -39,7 +40,7 @@ export function V2RouterName({device,name,disabled,onSaved}:{device:string;name:
    {expected!==name&&<p role="status">The latest inventory name differs from the name at edit start. Your draft remains unchanged. Cancel and reopen to review the latest name.</p>}
    <div role="group" aria-label="Router name actions"><Button type="submit" disabled={busy||disabled||!draft.trim()||draft.trim()===expected||expected!==name}>Save router name</Button><Button disabled={busy} onClick={()=>{restore.current=true;setEditing(false);setError('');}}>Cancel rename</Button></div>
   </form>}
-  {confirmed?.device===device&&<p role="status">{name===confirmed.name?'Router name confirmed and shown in inventory.':'Router name change confirmed. Waiting for inventory to reflect the confirmed name.'}</p>}
+  {confirmed?.device===device&&<p role="status">{name===confirmed.name?'Router name confirmed and shown in inventory.':'Router name change confirmed. The latest inventory does not yet show the confirmed name.'}</p>}
   {error&&<p role="alert">{error} {action.state?.status==='error'?action.state.message:''}</p>}
  </section>;
 }
@@ -69,7 +70,7 @@ export default function V2ClientNames({device,clients=[],disabled=false,onSaved,
  const saveDisabled=!ready||busy||disabled||!available||current!==expected||!trimmed||trimmed===expected;
  const controls=<section className="stack ops-client-labels" aria-label="Wi-Fi client labels"><h3>Wi-Fi client labels</h3>
   <p className="small muted">Labels apply to a full reported pseudonymous ID on this router, including its radio associations. They are not MAC addresses and do not follow an identity after its privacy salt changes. Up to 256 labels can be retained.</p>
-  <Button disabled={busy||disabled} onClick={()=>setRefresh(v=>v+1)}>Refresh client labels</Button>
+  <Button disabled={busy||disabled||q.loading||q.refreshing||q.retrying} onClick={()=>setRefresh(v=>v+1)}>{q.loading||q.refreshing||q.retrying?"Reading client labels…":"Refresh client labels"}</Button>
   <QueryState {...q}>
    {q.data&&<><p>{q.data.length} of 256 saved labels</p>{ids.length===0&&!selected?<p>No client IDs or saved labels reported.</p>:<form className="stack ops-client-label-form" onSubmit={e=>{e.preventDefault();if(!saveDisabled)void save(trimmed);}}>
     <label>Client to label <select ref={selector} aria-label="Client to label" value={selected} disabled={!ready||busy||disabled} onChange={e=>choose(e.target.value)}><option value="">Choose a client</option>{selected&&!available&&<option value={selected}>Selected ID no longer reported</option>}{ids.map(id=><option key={id} value={id}>{q.data?.find(x=>x.client_id===id)?.name??'Unnamed'} · {id}</option>)}</select></label>
