@@ -2,6 +2,7 @@
 import {afterEach,it,expect} from 'vitest';
 import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 import {V2CollectorDetail,V2StructuralDetail} from './V2CollectorDetail';
+import {validateCollectorDetail} from '@nicx/shared/v2/collector-detail';
 afterEach(cleanup);
 it('distinguishes unavailable Wi-Fi and omitted clients from zero stations',()=>{
  const {rerender}=render(<V2CollectorDetail stream="wifi" detail={{wifi:{available:false,radios:[]},wifi_uptime_s:10}}/>);
@@ -572,4 +573,31 @@ it('attributes omitted softirq and CPU frequency only when their source fields a
  expect(screen.getByRole('table',{name:'CPU frequency policies (kHz)'}).textContent).toContain('1,800,000');
  expect(screen.queryByText('Cumulative software interrupt counters omitted by payload budget.')).toBeNull();
  expect(screen.queryByText('CPU frequency policies omitted by payload budget.')).toBeNull();
+});
+
+it('retains positive independent firewall/adblock checks inside an unavailable overall service envelope',()=>{
+ // Source-shaped fixture: native C observed direct nft/procd check results
+ // while service process flags were unavailable. Status is a separate envelope.
+ const detail={services:{},service_checks:{firewall:'nft_table_present', 'adblock-fast':'procd_status_success'},source_uptime_s:1};
+ expect(validateCollectorDetail('services','unavailable',detail)).toBe(true);
+ const {rerender}=render(<V2CollectorDetail stream="services" detail={detail} productMode/>);
+ expect(screen.getByText(/Service running-state flags were not reported/)).toBeTruthy();
+ expect(screen.getByText(/Independent firewall and adblock checks remain available below/)).toBeTruthy();
+ expect(screen.getByText(/Firewall: nft_table_present/)).toBeTruthy();
+ expect(screen.getByText(/Adblock: procd_status_success/)).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Service checks'})).toBeNull();
+ expect(screen.queryByText(/not installed/i)).toBeNull();
+ // Explicit null flags remain unknown independently of a positive direct check.
+ const nullFlags={...detail,services:{firewall:null,'adblock-fast':null}};
+ expect(validateCollectorDetail('services','unavailable',nullFlags)).toBe(true);
+ rerender(<V2CollectorDetail stream="services" detail={nullFlags} productMode/>);
+ expect(screen.getByText(/Service running-state flags were not reported/)).toBeTruthy();
+ expect(within(screen.getByRole('row',{name:/firewall/})).getByText('Not reported')).toBeTruthy();
+ expect(within(screen.getByRole('row',{name:/adblock-fast/})).getByText('Not reported')).toBeTruthy();
+ expect(screen.getByText(/Firewall: nft_table_present/)).toBeTruthy();
+ expect(screen.getByText(/Adblock: procd_status_success/)).toBeTruthy();
+ // An independent known service flag no longer justifies "all flags missing".
+ rerender(<V2CollectorDetail stream="services" detail={{...detail,services:{dnsmasq:true}}} productMode/>);
+ expect(screen.queryByText(/Service running-state flags were not reported/)).toBeNull();
+ expect(screen.getByRole('rowheader',{name:'dnsmasq'})).toBeTruthy();
 });
