@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {observationSchema} from '../../packages/shared/src/v2/wire';
 import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
 const items=readFileSync(0,'utf8').trim().split('\n').map(x=>observationSchema.parse(JSON.parse(x)));
-assert.equal(items.length,27);
+assert.equal(items.length,29);
 for(const i of items) if(i.detail){const sanitized=sanitizeCollectorDetail(i.stream,i.detail);observationSchema.parse({...i,detail:sanitized});assert.deepEqual(sanitized,i.detail);}
 assert.equal(items[0].values.cpu_pct,50);
 assert.equal(items[0].detail.cpu.scheduler.ctxt,'18446744073709551615');
@@ -63,4 +63,6 @@ assert.equal(items[26].detail.sreclaimable_kb,4);
 assert.equal(items[26].detail.sunreclaim_kb,0);
 assert.equal(items[26].detail.cached_kb,6);
 assert.equal(items[26].detail.mem_free_kb,0);
-console.log('PASS 27 native core observations: exact optional CPU scheduler and independent memory gauges, schema, privacy and clock');
+assert.deepEqual(items[27].detail.firewall,{conntrack_count:0,conntrack_max:65536,flow_offloading:true,flow_offloading_hw:false});
+assert.deepEqual(items[28].detail.firewall,{conntrack_count:0,conntrack_max:65536,flow_offloading:true,flow_offloading_hw:true});
+console.log('PASS 29 native core observations including source-shaped hardware firewall offload on/off, exact scheduler and memory gauges');

@@ -111,6 +111,12 @@ int main(void){
     const char reclaimable_mem[]="MemTotal: 100 kB\nMemAvailable: 20 kB\nMemFree: 0 kB\nCached: 6 kB\nSlab: 8 kB\nSReclaimable: 4 kB\nSUnreclaim: 0 kB\n";
     assert(nv_memory_parse(reclaimable_mem,sizeof reclaimable_mem-1,&mem));meta.seq++;
     assert(nv_wire_memory(&meta,&mem,out,sizeof out,&len));emit(out,len);
+    // Read-only firewall offload settings are independent: the hardware
+    // setting may be on, off or unknown regardless of the count gauge.
+    struct nv_conntrack offload={.count_valid=true,.max_valid=true,.count=0,.max=65536,.offload={NV_ON,NV_OFF}};
+    meta.seq++;assert(nv_wire_conntrack(&meta,&offload,out,sizeof out,&len));emit(out,len);
+    offload.offload.hardware=NV_ON;
+    meta.seq++;assert(nv_wire_conntrack(&meta,&offload,out,sizeof out,&len));emit(out,len);
     assert(!nv_wire_temperature(&meta,true,42,out,10,&len));
     return 0;
 }
