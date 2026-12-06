@@ -1,52 +1,48 @@
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
-import { cva } from 'class-variance-authority';
-import { clsx, type ClassValue } from 'clsx';
-import { twMerge } from 'tailwind-merge';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { X, Activity, LoaderCircle } from 'lucide-react';
+import { X, LoaderCircle } from 'lucide-react';
 import { sectionId } from '../../lib/sectionId';
 
-export const cn = (...values: ClassValue[]) => twMerge(clsx(values));
+// These primitives accept ordinary CSS class strings, not a utility-class
+// conflict-resolution API. Caller-specific rules own their CSS precedence.
+function classes(...values: (string | undefined)[]): string {
+  return values.filter(Boolean).join(' ');
+}
 
 type ButtonVariant = 'default' | 'outline' | 'ghost' | 'destructive';
-
-const variants = cva('button', {
-  variants: {
-    variant: {
-      default: 'primary',
-      outline: 'btn-outline',
-      ghost: 'ghost',
-      destructive: 'destructive',
-    },
-  },
-  defaultVariants: { variant: 'outline' },
-});
+const variants: Record<ButtonVariant,string> = {
+  default: 'primary',
+  outline: 'btn-outline',
+  ghost: 'ghost',
+  destructive: 'destructive',
+};
 
 export function Button({
   variant = 'outline', className, type = 'button', ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant }) {
-  return <button type={type} className={cn(variants({ variant }), className)} {...props} />;
+  return <button type={type} className={classes('button', variants[variant], className)} {...props} />;
 }
 
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={cn('input', className)} />;
+  return <input {...props} className={classes('input', className)} />;
 }
 
 export function Card({
-  title, description, children, action, className, anchor,
+  title, description, children, action, className, anchor, headingLevel = 2,
 }: {
   title?: string; anchor?: string; description?: string; children: ReactNode;
-  action?: ReactNode; className?: string;
+  action?: ReactNode; className?: string; headingLevel?: 2 | 3 | 4;
 }) {
   const id = anchor ? sectionId(anchor) : title ? sectionId(title) : undefined;
+  const Heading = headingLevel === 2 ? 'h2' : headingLevel === 3 ? 'h3' : 'h4';
   return (
-    <section id={id} tabIndex={id ? -1 : undefined} className={cn('card', className)}>
-      {title && (
+    <section id={id} tabIndex={id ? -1 : undefined} className={classes('card', className)}>
+      {(title || description || action) && (
         <div className="card-heading">
-          <div>
-            <h2>{title}</h2>
+          {(title || description) && <div>
+            {title && <Heading>{title}</Heading>}
             {description && <p className="muted small">{description}</p>}
-          </div>
+          </div>}
           {action}
         </div>
       )}
@@ -56,29 +52,28 @@ export function Card({
 }
 
 export function Empty({
-  title = 'No observations yet', children,
+  title = 'No results to display', children,
 }: { title?: string; children?: ReactNode }) {
   return (
     <div className="empty">
-      <span className="empty-mark"><Activity size={22} aria-hidden="true" /></span>
       <h3>{title}</h3>
-      <p>{children ?? 'Data will appear after this router sends its first observation.'}</p>
+      {children != null && <p>{children}</p>}
     </div>
   );
 }
 
 export function QueryState({
-  loading, error, refreshError, refreshing, retry, empty, emptyTitle, emptyMessage, children,
+  loading, error, refreshError, refreshing, retry, empty, emptyTitle, emptyMessage, children, subject = "observations",
 }: {
   loading: boolean; error?: string; refreshError?: string; refreshing?: boolean;
-  retry?: () => void; empty?: boolean; emptyTitle?: string; emptyMessage?: string;
+  retry?: () => void; empty?: boolean; emptyTitle?: string; emptyMessage?: string; subject?: string;
   children: ReactNode;
 }) {
   if (loading) {
     return (
       <div className="loading" role="status">
         <LoaderCircle size={18} className="pending-spin" aria-hidden="true" />
-        Loading observations…
+        Loading {subject}…
       </div>
     );
   }
@@ -88,15 +83,16 @@ export function QueryState({
       {problem && (
         <div className="notice danger query-error" role="alert">
           <div>
-            <strong>{error ? 'Could not load observations' : 'Could not refresh observations'}</strong>
+            <strong>{(error ? 'Could not load ' : 'Could not refresh ') + subject}</strong>
             <p>{problem}</p>
             {!error && <p className="small">Showing the last successful results.</p>}
           </div>
           {retry && (
-            <Button type="button" disabled={refreshing} onClick={retry}>Retry this section</Button>
+            <Button type="button" disabled={refreshing} onClick={retry}>{refreshing ? "Retrying this section…" : "Retry this section"}</Button>
           )}
         </div>
       )}
+      {!problem && !loading && refreshing && <p className="query-refresh-context small muted">Refreshing {subject} · showing the last successful results.</p>}
       {!error && (empty ? <Empty title={emptyTitle}>{emptyMessage}</Empty> : children)}
     </>
   );
@@ -126,6 +122,7 @@ export function Dialog({
   );
 }
 
+/** Static inline guidance; dynamic announcements belong to the owning task. */
 export function Notice({ children }: { children: ReactNode }) {
   return <p className="notice">{children}</p>;
 }
