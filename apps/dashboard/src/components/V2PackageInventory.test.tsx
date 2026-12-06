@@ -47,3 +47,24 @@ it('does not turn complete snapshot search absence into a current feature-packag
  expect(screen.getByText(/another package or provider may supply the feature/)).toBeTruthy();
  expect(screen.getByText(/Current installation state is not verified/)).toBeTruthy();
 });
+
+it('makes the local package/version scroller discoverable without suggesting missing packages are uninstalled',()=>{
+ const source=packageInventorySnapshot.parse({...complete,rows:[
+  {name:'luci-app-nicx-telemetry',version:'2.1.0_alpha1-r1'},
+  {name:'nicx-telemetry',version:'2.1.0_alpha1-r1'}
+ ],total_rows:2});
+ const {rerender}=render(<V2PackageInventory snapshot={source}/>);
+ const hint=screen.getByText('Scroll the package table sideways if a name or version extends beyond the phone width.');
+ expect(hint.className).toContain('ops-package-scroll-hint');
+ const scroller=screen.getByRole('region',{name:'Installed packages table scroll area'});
+ expect(scroller.tabIndex).toBe(0);
+ expect(within(scroller).getAllByRole('columnheader')).toHaveLength(2);
+ expect(within(scroller).getByRole('rowheader',{name:'luci-app-nicx-telemetry'})).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Search reported names or versions'),{target:{value:'not-a-reported-package'}});
+ expect(screen.queryByText('Scroll the package table sideways if a name or version extends beyond the phone width.')).toBeNull();
+ expect(screen.queryByRole('region',{name:'Installed packages table scroll area'})).toBeNull();
+ expect(screen.getByText(/another package or provider may supply the feature/)).toBeTruthy();
+ rerender(<V2PackageInventory snapshot={{...complete,status:'observed_partial',rows:[],total_rows:2}}/>);
+ expect(screen.queryByText('Scroll the package table sideways if a name or version extends beyond the phone width.')).toBeNull();
+ expect(screen.getByText(/does not establish that no packages are installed/)).toBeTruthy();
+});

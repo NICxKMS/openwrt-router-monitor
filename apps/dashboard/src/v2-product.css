@@ -433,3 +433,7 @@
 /* Reveal locally scrollable per-stream loss reasons without widening the phone page. */
 .ops-loss-scroll-hint{display:none}
 @media(max-width:600px){.ops-loss-scroll-hint{display:block;margin:0}}
+
+/* Package/version tokens are exact, so a phone table may scroll locally. */
+.ops-package-scroll-hint{display:none}
+@media(max-width:600px){.ops-package-scroll-hint{display:block;margin:0}}
