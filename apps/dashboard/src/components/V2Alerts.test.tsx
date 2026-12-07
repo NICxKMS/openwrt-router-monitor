@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import {afterEach,it,expect,vi} from 'vitest';
-import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import V2Alerts,{RuleEditor} from './V2Alerts';
 const {from,ownerApi}=vi.hoisted(()=>({from:vi.fn(),ownerApi:vi.fn()}));
 vi.mock('../lib/client',()=>({db:{schema:()=>({from})},ownerApi}));
@@ -79,6 +79,57 @@ it('accepts authentic-shaped CPU zero, billing 64-bit context and event metadata
  expect(screen.getByText(/18446744073709551615 bytes/)).toBeTruthy();
  expect(screen.getAllByText(/Observed value:/).length).toBeGreaterThan(0);
  expect(screen.queryByText(/Incident owner readback was not verified/)).toBeNull();
+});
+it('retains previously verified incidents read-only on failed refresh and re-enables actions only after owner recovery',async()=>{
+ const rows:unknown[]=[{...incident}];
+ const selections=incidentOwnerRows(rows),investigate=vi.fn();
+ const {rerender}=render(<V2Alerts id={id} refresh={0} mode='incidents' onInvestigate={investigate}/>);
+ const section=await screen.findByRole('region',{name:'Incident '+incident.id});
+ const acknowledge=within(section).getByRole('button',{name:'Acknowledge'});
+ const explore=within(section).getByRole('button',{name:'Investigate incident'});
+ expect(acknowledge).not.toBeDisabled();
+ expect(explore).not.toBeDisabled();
+ (rows[0] as Record<string,unknown>).device_id=id2;
+ rerender(<V2Alerts id={id} refresh={1} mode='incidents' onInvestigate={investigate}/>);
+ await screen.findByText(/Incident owner readback was not verified/);
+ expect(screen.getByText('Showing the last successful results.')).toBeTruthy();
+ expect(section).toBeTruthy();
+ expect(acknowledge).toBeDisabled();
+ expect(explore).toBeDisabled();
+ fireEvent.click(explore);fireEvent.click(acknowledge);
+ expect(investigate).not.toHaveBeenCalled();
+ expect(ownerApi).not.toHaveBeenCalled();
+ (rows[0] as Record<string,unknown>).device_id=id;
+ rerender(<V2Alerts id={id} refresh={2} mode='incidents' onInvestigate={investigate}/>);
+ await waitFor(()=>expect(acknowledge).not.toBeDisabled());
+ expect(explore).not.toBeDisabled();
+ expect(screen.queryByText('Showing the last successful results.')).toBeNull();
+ expect(selections).toHaveLength(3);
+});
+it('disables retained incident actions while owner revalidation is still in flight',async()=>{
+ let finish!: (value:{data:(typeof incident)[];error:null})=>void;
+ const pending=new Promise<{data:(typeof incident)[];error:null}>(resolve=>{finish=resolve;});
+ let reads=0;
+ from.mockImplementation(()=>{const builder={
+  select:()=>builder,eq:()=>builder,order:()=>builder,limit:()=>builder,
+  abortSignal:()=>++reads===1?Promise.resolve({data:[incident],error:null}):pending
+ };return builder;});
+ const mutation=vi.fn();
+ const {rerender}=render(<V2Alerts id={id} refresh={0} mode='incidents' onInvestigate={mutation}/>);
+ const row=await screen.findByRole('region',{name:'Incident '+incident.id});
+ const ack=within(row).getByRole('button',{name:'Acknowledge'});
+ const investigate=within(row).getByRole('button',{name:'Investigate incident'});
+ expect(ack).not.toBeDisabled();
+ rerender(<V2Alerts id={id} refresh={1} mode='incidents' onInvestigate={mutation}/>);
+ await waitFor(()=>expect(ack).toBeDisabled());
+ expect(investigate).toBeDisabled();
+ fireEvent.click(ack);fireEvent.click(investigate);
+ expect(ownerApi).not.toHaveBeenCalled();
+ expect(mutation).not.toHaveBeenCalled();
+ await act(async()=>finish({data:[incident],error:null}));
+ await waitFor(()=>expect(ack).not.toBeDisabled());
+ expect(investigate).not.toBeDisabled();
+ expect(reads).toBe(2);
 });
 it('accepts genuine empty owner incident page without falsely claiming no incident has ever occurred',async()=>{
  const selected=incidentOwnerRows([]);
