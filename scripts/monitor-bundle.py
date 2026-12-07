@@ -17,13 +17,15 @@ import tarfile
 import tempfile
 from release_version import ReleaseVersion
 from schema_identity import schema_identity
-from release_source import verify_source, verify_local_alpha_source
+from release_source import verify_source, verify_local_alpha_source, verify_local_private_update_source
 
 ROOT = Path(__file__).resolve().parents[1]
 MONITOR = ROOT
 REQUIRED = {"bundle.json", "worker.js", "dashboard/index.html"}
 MAX_BYTES = 96 * 1024 * 1024
 MAX_MEMBERS = 4096
+PRIVATE_UPDATE_ARCHIVE = "monitor-private-update-candidate.tar.gz"
+PRIVATE_UPDATE_KEY = "sb_publishable_fixture_only"
 
 
 def bundle_path(name):
@@ -105,6 +107,12 @@ def local_alpha_metadata(source_commit, release_tag):
     return local_candidate_metadata(source_commit, release_tag, "alpha")
 
 
+def local_private_update_metadata(source_commit, release_tag):
+    ReleaseVersion.parse(release_tag).require_local_private_update_candidate()
+    return {**local_candidate_metadata(source_commit, release_tag, "alpha"),
+            "candidate_kind": "private-preview-update", "synthetic_browser_key": True}
+
+
 def local_candidate_metadata(source_commit, release_tag, channel):
     schema = schema_identity(source_commit, ROOT)
     # Read configuration at the same immutable source as the selected schema.
@@ -150,6 +158,15 @@ def inspect_local_alpha(archive_path, source_commit, release_tag):
     expected = local_alpha_metadata(source_commit, release_tag)
     result = inspect_bundle_identity(archive_path, expected, "Local Alpha bundle provenance mismatch")
     result["scope"] = "offline bundle identity only; no release or deployment readiness"
+    return result
+
+
+def inspect_local_private_update(archive_path, source_commit, release_tag):
+    if archive_path.name != PRIVATE_UPDATE_ARCHIVE:
+        raise ValueError("Expected the private-update candidate-only archive name")
+    expected = local_private_update_metadata(source_commit, release_tag)
+    result = inspect_bundle_identity(archive_path, expected, "Private update candidate provenance mismatch")
+    result["scope"] = "offline artifact identity only; no upgrade compatibility or deployment readiness"
     return result
 
 
@@ -306,11 +323,17 @@ def check_local_preview(scratch, worker, dashboard, config, env):
         raise ValueError("Preview dry-run changed the verified Worker bytes")
 
 
-def build(destination, source_commit, channel, release_tag=None, *, local_beta=False, local_alpha=False):
-    if local_beta and local_alpha:
+def build(destination, source_commit, channel, release_tag=None, *, local_beta=False,
+          local_alpha=False, local_private_update=False):
+    if sum((local_beta, local_alpha, local_private_update)) > 1:
         raise ValueError("Choose one local candidate channel")
-    if local_beta or local_alpha:
-        if local_alpha:
+    if local_beta or local_alpha or local_private_update:
+        if local_private_update:
+            if channel != "alpha" or release_tag is None:
+                raise ValueError("Private update candidate requires an explicit Alpha tag")
+            verify_local_private_update_source(source_commit, release_tag)
+            provenance = local_private_update_metadata(source_commit, release_tag)
+        elif local_alpha:
             if channel != "alpha" or release_tag is None:
                 raise ValueError("Local candidate requires an explicit Alpha tag")
             verify_local_alpha_source(source_commit, release_tag)
@@ -319,7 +342,7 @@ def build(destination, source_commit, channel, release_tag=None, *, local_beta=F
             if channel != "beta" or release_tag is None:
                 raise ValueError("Local candidate requires an explicit Beta tag")
             provenance = local_beta_metadata(source_commit, release_tag)
-        if destination.name != "monitor-candidate.tar.gz":
+        if destination.name != (PRIVATE_UPDATE_ARCHIVE if local_private_update else "monitor-candidate.tar.gz"):
             raise ValueError("Local candidate must use the candidate-only archive name")
         if destination.is_symlink():
             raise FileExistsError("Bundle output already exists as a symlink")
@@ -343,7 +366,7 @@ def build(destination, source_commit, channel, release_tag=None, *, local_beta=F
         destination = destination.parent.resolve() / destination.name
         if destination.is_relative_to(ROOT.resolve()) or destination.exists():
             raise ValueError("Official bundle requires new output outside the source checkout")
-    key = os.environ.get("VITE_SUPABASE_ANON_KEY", "")
+    key = PRIVATE_UPDATE_KEY if local_private_update else os.environ.get("VITE_SUPABASE_ANON_KEY", "")
     if not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
         raise ValueError(f"Set VITE_SUPABASE_ANON_KEY to the {channel} browser publishable key")
     config_path = MONITOR / "apps/worker/wrangler.jsonc"
@@ -385,7 +408,9 @@ def build(destination, source_commit, channel, release_tag=None, *, local_beta=F
         with tempfile.TemporaryDirectory(prefix=".monitor-bundle-", dir=destination.parent) as staging:
             staged = Path(staging) / destination.name
             write_bundle(staged, worker / "index.js", dashboard, provenance)
-            if local_beta:
+            if local_private_update:
+                inspect_local_private_update(staged, source_commit, release_tag)
+            elif local_beta:
                 inspect_local_beta(staged, source_commit, release_tag)
             elif local_alpha:
                 inspect_local_alpha(staged, source_commit, release_tag)
@@ -426,11 +451,20 @@ def main():
     inspect.add_argument("archive", type=Path)
     inspect.add_argument("--source-commit", required=True)
     inspect.add_argument("--release-tag", required=True)
+    for name in ("build-local-private-update", "inspect-local-private-update"):
+        private = commands.add_parser(name, help="Synthetic private-update candidate only; no live eligibility")
+        private.add_argument("archive", type=Path)
+        private.add_argument("--source-commit", required=True)
+        private.add_argument("--release-tag", required=True)
     args = parser.parse_args()
     try:
         if not re.fullmatch("[a-f0-9]{40}", args.source_commit):
             raise ValueError("Expected an exact source commit")
-        if args.command == "inspect-local-beta":
+        if args.command == "build-local-private-update":
+            build(args.archive, args.source_commit, "alpha", args.release_tag, local_private_update=True)
+        elif args.command == "inspect-local-private-update":
+            print(json.dumps(inspect_local_private_update(args.archive, args.source_commit, args.release_tag), sort_keys=True))
+        elif args.command == "inspect-local-beta":
             print(json.dumps(inspect_local_beta(args.archive, args.source_commit, args.release_tag), sort_keys=True))
         elif args.command == "inspect-local-alpha":
             print(json.dumps(inspect_local_alpha(args.archive, args.source_commit, args.release_tag), sort_keys=True))

@@ -43,6 +43,48 @@ class MonitorBundleTest(unittest.TestCase):
                 info.size = len(content)
                 archive.addfile(info, io.BytesIO(content))
 
+    def test_private_update_candidate_archive_is_distinct_and_never_deployable(self):
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()
+        tag = "v2.1.0-alpha.1"
+        self.archive = self.root / bundle.PRIVATE_UPDATE_ARCHIVE
+        metadata = bundle.local_private_update_metadata(commit, tag)
+        self.assertTrue(metadata["candidate_only"])
+        self.assertIs(metadata["synthetic_browser_key"], True)
+        self.assertEqual(metadata["candidate_kind"], "private-preview-update")
+        self.assertEqual(metadata["protocol"], 2)
+        self.assertEqual(metadata["channel"], "alpha")
+        self.make_archive(metadata=metadata)
+        self.assertEqual(bundle.inspect_local_private_update(self.archive, commit, tag)["metadata"], metadata)
+        with self.assertRaisesRegex(ValueError, "Local candidate cannot"):
+            bundle.unpack(self.archive, self.destination, commit)
+        self.assertFalse(self.destination.exists())
+        with self.assertRaises(ValueError):
+            bundle.inspect_release_bundle(self.archive, commit, tag)
+        with self.assertRaises(ValueError):
+            bundle.inspect_local_alpha(self.archive, commit, tag)
+        with self.assertRaises(ValueError):
+            bundle.inspect_local_private_update(self.archive, commit, "v2.0.0-alpha.2")
+        self.archive.unlink()
+        self.make_archive(metadata={k: v for k,v in metadata.items() if k != "synthetic_browser_key"})
+        with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+            bundle.inspect_local_private_update(self.archive, commit, tag)
+        with patch.object(bundle, "verify_local_private_update_source", side_effect=ValueError("source not qualified")), \
+                patch.object(bundle.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "source not qualified"):
+                bundle.build(self.archive, commit, "alpha", tag, local_private_update=True)
+            run.assert_not_called()
+
+    def test_private_update_builder_forces_synthetic_key(self):
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()
+        archive = self.root / bundle.PRIVATE_UPDATE_ARCHIVE
+        with patch.object(bundle, "verify_local_private_update_source"), \
+                patch.dict(os.environ, {"VITE_SUPABASE_ANON_KEY": "sb_publishable_ambient_fixture"}), \
+                patch.object(bundle, "build_environment", side_effect=ValueError("stop before build")) as env:
+            with self.assertRaisesRegex(ValueError, "stop before build"):
+                bundle.build(archive, commit, "alpha", "v2.1.0-alpha.1", local_private_update=True)
+            self.assertEqual(env.call_args.args[2], bundle.PRIVATE_UPDATE_KEY)
+            self.assertFalse(archive.exists())
+
     def test_build_drops_ambient_tools_and_cloud_credentials(self):
         with patch.dict(os.environ, {"PATH": "/usr/bin", "GH_TOKEN": "gh", "GITHUB_TOKEN": "github",
                                     "AWS_ACCESS_KEY_ID": "aws", "HOME": "/host-home",

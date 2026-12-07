@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {overviewSchema,receiptFreshness,type Overview} from '@nicx/shared/v2/overview';
-import {ageLabel,cadenceLabel,coreValues,exactBytes,intervalMbps,memoryUsed,observationState,currentStructuralZone,measuredInterval,currentSelective,reportedQueue} from './v2-live';
+import {ageLabel,cadenceLabel,coreValues,exactBytes,intervalMbps,memoryUsed,observationState,currentStructuralZone,measuredInterval,currentSelective,reportedQueue,observationTimeLabel} from './v2-live';
 
 const at='2026-12-02T06:30:00Z';
 function fixture():Overview{
@@ -109,4 +109,18 @@ describe('additive overview contract',()=>{
   o.router_timezone={producer_key:'1',zone:'UTC',source_ms:1000,effective_at:at};
   expect(overviewSchema.safeParse(o).success).toBe(false);
  });
+});
+
+it('labels observation age relative to the snapshot, not the wall clock',()=>{
+ expect(ageLabel(0)).toBe('0 s before snapshot');
+ expect(ageLabel(59999)).toBe('59 s before snapshot');
+ expect(ageLabel(60000)).toBe('1 min before snapshot');
+ expect(ageLabel(3600000)).toBe('1 h before snapshot');
+ expect(ageLabel(null)).toBe('Age unknown');
+});
+
+it('qualifies the effective observation timestamp by clock quality without implying source capture',()=>{
+ expect(observationTimeLabel(2)).toBe('Observation time (reported clock)');
+ expect(observationTimeLabel(1)).toBe('Estimated observation time');
+ expect(observationTimeLabel(0)).toBe('Observation effective time (clock uncertain)');
 });

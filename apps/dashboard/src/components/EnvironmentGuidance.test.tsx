@@ -10,7 +10,7 @@ it.each([['alpha','Beta','beta.router.nicx.me'],['beta','Beta','beta.router.nicx
   'shows %s build and %s target without claiming readiness', (channel,label,host) => {
     vi.stubEnv('VITE_MONITOR_CHANNEL',channel);
     render(<><Brand/><Fixture/></>);
-    expect(screen.getByText(label+' · '+channel+' dashboard')).toBeTruthy();
+    expect(screen.getByText(label+' · '+channel+' build')).toBeTruthy();
     expect(screen.getByText('https://'+host)).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain('not verified');
     expect(screen.getByText(/only retained telemetry from the actual Alpha\/Beta usage interval/)).toBeTruthy();
@@ -58,4 +58,14 @@ it('blocks a cross-origin API configuration even if the page origin matches the 
   const {result}=renderHook(()=>useEnvironmentVerification('https://beta.router.nicx.me'));
   expect(result.current.credentialsBlocked).toBe(true);
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+it('keeps cross-environment safety instructions visible without opening release detail',()=>{
+ vi.stubEnv('VITE_MONITOR_CHANNEL','stable');
+ render(<Fixture/>);
+ const caution=screen.getByText(/Keep telemetry disabled until the approved transfer/);
+ expect(caution.closest('details')).toBeNull();
+ expect(caution.textContent).toContain('never reuse the source credential or discard queued observations');
+ const scope=screen.getByText('What transfers between release channels?').closest('details');
+ expect(scope?.open).toBe(false);
 });

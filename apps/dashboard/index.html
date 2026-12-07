@@ -1,13 +1,29 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#111214" />
+    <meta name="theme-color" content="#141619" data-dark="#141619" data-light="#f3f2ef" />
     <title>Nicx Router Monitor</title>
+    <link rel="icon" type="image/svg+xml" href="/nicx.svg" />
+    <style>
+      :root { color-scheme: dark; background: #141619; color: #f0f2f3; }
+      :root[data-theme=light] { color-scheme: light; background: #f3f2ef; color: #212830; }
+      body { margin: 0; }
+      .boot-message { max-width: 34rem; margin: 12vh auto 0; padding: 1.5rem; font: 1rem/1.6 "Ubuntu Sans", Aptos, "Segoe UI", sans-serif; }
+      .boot-message h1 { font: bold 1.6rem/1.2 "Ubuntu Sans", Aptos, "Segoe UI", sans-serif; margin: 0 0 .75rem; }
+      .boot-message p { margin: .6rem 0; }
+    </style>
+    <script src="/theme.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main class="boot-message">
+        <h1>Nicx Monitor</h1>
+        <p>Opening your router workspace. If it does not open, reload this page.</p>
+        <noscript><p>JavaScript is required to open the dashboard. Enable it for this site and reload.</p></noscript>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

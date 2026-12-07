@@ -7,7 +7,7 @@ it('distinguishes unavailable Wi-Fi and omitted clients from zero stations',()=>
  const {rerender}=render(<V2CollectorDetail stream="wifi" detail={{wifi:{available:false,radios:[]},wifi_uptime_s:10}}/>);
  expect(screen.getByText('Wi-Fi source unavailable.')).toBeTruthy();
  rerender(<V2CollectorDetail stream="wifi" detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:2,clients:[],survey:{}}]},wifi_uptime_s:10}}/>);
- expect(screen.getByText('No client detail reported.')).toBeTruthy();
+ expect(screen.getByText(/No individual client rows reported\./)).toBeTruthy();
  expect(screen.getByRole('table',{name:'Wireless interfaces'})).toBeTruthy();
 });
 it('separates unreachable probes, absent sources and measured zero latency',()=>{
@@ -49,6 +49,7 @@ it('reports missing pressure baselines and per-CPU IRQ identity without inventin
  expect(screen.getByText('Memory activity source unavailable.')).toBeTruthy();
  expect(screen.getByText('Network CPU source unavailable.')).toBeTruthy();
  rerender(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['100','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ screen.getByText('Exact interrupt interval rows').closest('details')!.open=true;
  const irq=within(screen.getByRole('table',{name:'Network interrupt interval counts'}));
  expect(irq.getByRole('columnheader',{name:'CPU 3'})).toBeTruthy();
  expect(within(irq.getByRole('row',{name:/100 DP_EXT_IRQ/})).getAllByText('Not reported')).toHaveLength(2);
@@ -96,6 +97,8 @@ it('shows measured zero and missing values in compact charts without fabricating
 });
 it('exposes cumulative IRQ counters without converting exact uint64 strings',()=>{
  render(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['18446744073709551615','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ expect(screen.getByText(/IRQ window: Not reported;/)).toBeTruthy();
+ screen.getByText('Exact interrupt interval rows').closest('details')!.open=true;
  expect(within(screen.getByRole('table',{name:'Network interrupt interval counts'})).getAllByText('Not reported')).toHaveLength(2);
  screen.getByText('Cumulative interrupt counters (exact)').click();
  expect(within(screen.getByRole('table',{name:'Cumulative interrupt counts'})).getByText('18446744073709551615')).toBeTruthy();
@@ -119,6 +122,11 @@ it('keeps scanned-set RSS, incomplete PSS and charged cgroup subset distinct',()
  const table=screen.getByRole('table',{name:'Service cgroup resources'});
  expect(within(table).getByText('Partial · measured subset')).toBeTruthy();
  expect(within(table).getByText('1 / 2')).toBeTruthy();
+ const counters=within(screen.getByRole('table',{name:'Detailed service resource counters'}));
+ expect(counters.getByRole('columnheader',{name:'CPU window (s)'})).toBeTruthy();
+ expect(counters.getByRole('columnheader',{name:'Peak memory (B)'})).toBeTruthy();
+ expect(counters.getByText('16,384')).toBeTruthy();
+ expect(counters.getAllByText('Not reported').length).toBeGreaterThan(0);
  expect(screen.getByText(/not additive with process PSS/)).toBeTruthy();
  rerender(<V2CollectorDetail stream="process_memory" detail={{...detail,process_accounting:{observed:0,scanned:0,pss_measured:0,omitted:0,rss_kb:0,measured_pss_kb:null},service_resources:{...detail.service_resources,discovered_services:0,reported_services:0,omitted_or_unverified:0,agent_membership_verified:false,rows:[]}}}/>);
  expect(screen.getByText(/zero scanned-set RSS is not zero/)).toBeTruthy();
@@ -182,6 +190,7 @@ it('uses RSS ranking for incomplete PSS, supports local group/package search and
  const data=()=>within(screen.getByRole('table',{name:'Reported process and service groups (KiB)'})).getAllByRole('row').slice(1);
  expect(data()[0].textContent).toContain('hostapd');
  expect(screen.queryByRole('option',{name:'PSS (largest first)'})).toBeNull();
+ expect(screen.getByRole('region',{name:'Reported group RSS (displayed subset)'})).toBeTruthy();
  fireEvent.change(screen.getByLabelText('Search process groups'),{target:{value:'dnsmasq'}});
  expect(data()).toHaveLength(1);expect(data()[0].textContent).toContain('dnsmasq');
  expect(screen.getByText(/PSS coverage is incomplete/)).toBeTruthy();
@@ -198,6 +207,7 @@ it('offers PSS ranking when group coverage is comparable and mounts member table
  expect(screen.getByRole('table',{name:'hostapd member memory (KiB)'})).toBeTruthy();
  fireEvent.change(screen.getByLabelText('Sort process groups'),{target:{value:'rss'}});
  expect(rows()[0].textContent).toContain('dnsmasq');
+ expect(screen.getByRole('region',{name:'Reported group RSS (displayed subset)'})).toBeTruthy();
  expect(screen.getByRole('table',{name:'hostapd member memory (KiB)'})).toBeTruthy();
  fireEvent.change(screen.getByLabelText('Search process groups'),{target:{value:'dnsmasq'}});
  expect(screen.queryByRole('table',{name:'hostapd member memory (KiB)'})).toBeNull();
@@ -235,7 +245,7 @@ it('retains filter reset when a compact Wi-Fi table shrinks',()=>{
  rerender(<V2CollectorDetail stream="wifi" detail={detail(['wlan0'])} productMode/>);
  expect(screen.getByText('No matching reported wireless interfaces.')).toBeTruthy();
  fireEvent.click(screen.getByRole('button',{name:'Reset wireless interfaces filters'}));
- expect(screen.getByRole('row',{name:/wlan0/})).toBeTruthy();
+ expect(within(screen.getByRole('table',{name:'Wireless interfaces'})).getByRole('row',{name:/wlan0/})).toBeTruthy();
 });
 
 it('shows captured probe outcomes without treating unavailable tests as unreachable',()=>{
@@ -265,4 +275,239 @@ it('renders opt-in controller and DNS log aggregates with evidence boundaries',(
  rerender(<V2CollectorDetail productMode stream="services" detail={{services:{'cake-autorate':true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,cake_autorate_summary:{status:'stale'},cake_autorate_changes:{status:'no_recent_record'}}}/>);
  expect(screen.getByText(/Controller summary is stale/)).toBeTruthy();
  expect(screen.getByText(/No recent shaping attempt record/)).toBeTruthy();
+});
+
+it('keeps a compact radio summary and complete survey evidence separate',()=>{
+ const first='a'.repeat(31)+'1',second='a'.repeat(31)+'2';
+ render(<V2CollectorDetail productMode stream="wifi" detail={{wifi:{available:true,radios:[
+  {name:'wlan0',frequency:5180,stations_available:true,stations:2,clients:[{client_id:first},{client_id:second}],survey:{window_s:30,interval_busy_pct:0,frequency:5180,active_ms:'9007199254740999',busy_ms:'0'}},
+  {name:'wlan1',stations_available:false,clients:[],survey:{}}
+ ]},wifi_uptime_s:10}}/>);
+ const summary=within(screen.getByRole('table',{name:'Wireless interfaces'}));
+ expect(summary.queryByRole('columnheader',{name:'Survey window (s)'})).toBeNull();
+ expect(summary.getByRole('row',{name:/wlan0/}).textContent).toContain('5 GHz');
+ expect(summary.getByRole('row',{name:/wlan1/}).textContent).toContain('Not reported');
+ const details=screen.getByText('Exact radio measurements and survey details',{exact:true}).closest('details')!;
+ expect(details.open).toBe(false);
+ details.open=true;fireEvent(details,new Event('toggle'));
+ expect(within(screen.getByRole('table',{name:'Exact wireless interface measurements'})).getByRole('columnheader',{name:'Survey window (s)'})).toBeTruthy();
+ const exact=within(screen.getByRole('table',{name:'Exact wireless interface measurements'}));
+ expect(exact.getByText('9007199254740999')).toBeTruthy();
+ expect(exact.getByRole('columnheader',{name:'Busy time (ms, cumulative)'})).toBeTruthy();
+ expect(screen.getByText(/Missing intervals or client traffic rates are not zero/)).toBeTruthy();
+ const clients=within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'}));
+ expect(clients.getByRole('rowheader',{name:first})).toBeTruthy();
+ expect(clients.getByRole('rowheader',{name:second})).toBeTruthy();
+});
+
+it('keeps unavailable band intent explicit and restores it visibly when reported again',()=>{
+ const a='a'.repeat(32),b='b'.repeat(32);
+ const radio=(name:string,frequency:number,client_id:string)=>({name,frequency,stations_available:true,stations:1,clients:[{client_id}],survey:{}});
+ const r0=radio('wlan0',2412,a),r1=radio('wlan1',5180,b);
+ const detail=(radios:typeof r0[])=>({wifi:{available:true,radios},wifi_uptime_s:10});
+ const {rerender}=render(<V2CollectorDetail stream="wifi" productMode detail={detail([r0,r1])}/>);
+ fireEvent.change(screen.getByLabelText('Client band'),{target:{value:'5 GHz'}});
+ rerender(<V2CollectorDetail stream="wifi" productMode detail={detail([r0])}/>);
+ expect(screen.getByText(/Requested band 5 GHz unavailable; showing all bands/)).toBeTruthy();
+ expect((screen.getByLabelText('Client band') as HTMLSelectElement).value).toBe('5 GHz');
+ rerender(<V2CollectorDetail stream="wifi" productMode detail={detail([r0,r1])}/>);
+ expect(screen.getByText(/Applied band: 5 GHz/)).toBeTruthy();
+ expect(within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'})).getAllByRole('row')).toHaveLength(2);
+});
+it('counts radio associations separately and preserves full IDs in exact details',()=>{
+ const id='d'.repeat(32),other='e'.repeat(32);
+ const radio=(name:string,ids:string[])=>({name,stations_available:true,stations:ids.length,clients:ids.map(client_id=>({client_id})),survey:{}});
+ render(<V2CollectorDetail stream="wifi" productMode clientNames={{[id]:'Phone'}} detail={{wifi:{available:true,radios:[radio('wlan0',[id,other]),radio('wlan1',[id])]},wifi_uptime_s:10}}/>);
+ expect(screen.getByText(/3 individually reported association rows · 2 distinct pseudonymous IDs/)).toBeTruthy();
+ const detail=screen.getByText('Exact client counters and PHY details').closest('details')!;
+ expect(detail.open).toBe(false); detail.open=true;
+ const table=within(screen.getByRole('table',{name:'Exact reported client details'}));
+ expect(table.getAllByRole('rowheader',{name:id})).toHaveLength(2);
+ expect(table.getByRole('rowheader',{name:other})).toBeTruthy();
+ expect(table.getAllByText('Phone',{exact:true})).toHaveLength(2);
+});
+it('places unrecognized retained payload behind deliberate raw inspection',()=>{
+ render(<V2CollectorDetail stream="wifi" productMode detail={{unexpected_fixture:true}}/>);
+ expect(screen.getByText(/Structured summary unavailable/)).toBeTruthy();
+ const details=screen.getByText('Raw retained detail').closest('details')!;
+ expect(details.open).toBe(false);
+ expect(within(details).queryByRole('region',{name:'Raw retained detail scroll area',hidden:true})).toBeNull();
+ details.open=true;fireEvent(details,new Event('toggle'));
+ expect(within(details).getByText(/Decoded retained payload/)).toBeTruthy();
+ expect(within(details).getByRole('region',{name:'Raw retained detail scroll area'}).textContent).toContain('unexpected_fixture');
+});
+
+it('preserves positive sub-Mbps link intervals, sorts without display rounding, and distinguishes missing from zero',()=>{
+ const small='a'.repeat(32),large='b'.repeat(32),zero='c'.repeat(32),unknown='d'.repeat(32);
+ const clients=[{client_id:small,rx_bytes:'1',rx_bytes_delta:'1',interval_s:60},{client_id:large,rx_bytes:'2',rx_bytes_delta:'2',interval_s:60},{client_id:zero,rx_bytes:'0',rx_bytes_delta:'0',interval_s:60},{client_id:unknown}];
+ render(<V2CollectorDetail stream="wifi" productMode detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:4,clients,survey:{}}]},wifi_uptime_s:10}}/>);
+ fireEvent.change(screen.getByLabelText('Sort Wi-Fi clients'),{target:{value:'rx'}});
+ const rows=within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'})).getAllByRole('row').slice(1);
+ expect(rows.map(r=>within(r).getByRole('rowheader').textContent)).toEqual([large.slice(0,12),small.slice(0,12),zero.slice(0,12),unknown.slice(0,12)]);
+ expect(rows[0].textContent).toContain('0.27 bps');
+ expect(rows[1].textContent).toContain('0.13 bps');
+ expect(rows[2].textContent).toContain('0 Mbps');
+ expect(rows[3].textContent).toContain('Not reported');
+});
+
+it('summarizes unavailable IRQ intervals while retaining exact rows and independent frequency evidence',()=>{
+ const {rerender}=render(<V2CollectorDetail stream="hardware" productMode detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['18446744073709551615','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ expect(screen.getByText(/No comparable interrupt interval counts reported/)).toBeTruthy();
+ expect(screen.getByText('CPU frequency policy measurements not reported.')).toBeTruthy();
+ const exact=screen.getByText('Exact interrupt interval rows').closest('details')!;
+ expect(exact.open).toBe(false);exact.open=true;
+ expect(within(exact).getAllByText('Not reported')).toHaveLength(2);
+ rerender(<V2CollectorDetail stream="hardware" productMode detail={{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,cpu_frequency:[{policy:'policy0',scaling_cur_freq:1800000,scaling_min_freq:600000,scaling_max_freq:2200000}]}}/>);
+ expect(screen.getByRole('table',{name:'Reported CPU frequency policies'})).toBeTruthy();
+ const frequency=screen.getByText('Exact CPU frequency policies (kHz)').closest('details')!;
+ frequency.open=true;
+ expect(within(frequency).getByRole('table').textContent).toContain((1800000).toLocaleString());
+});
+
+it('disambiguates member disclosures for duplicate reported group names and occurrences',()=>{
+ const group=(pkg:string,pid:number)=>({name:'worker',kind:'service',package:pkg,count:1,pss_count:1,rss_kb:20,pss_kb:10,members:[{name:'task-'+pid,pid,ppid:1,rss_kb:20,pss_kb:10,uss_kb:10}]});
+ render(<V2CollectorDetail stream="process_memory" detail={{process_accounting:{observed:3,scanned:3,pss_measured:3,omitted:0,rss_kb:60,measured_pss_kb:30},process_groups:[group('package-a',10),group('package-b',11),group('package-a',12)],processes:[],processes_uptime_s:10}}/>);
+ const first=screen.getByText('worker · service · package-a · occurrence 1 reported members (1/1)').closest('details')!;
+ const second=screen.getByText('worker · service · package-b · occurrence 1 reported members (1/1)').closest('details')!;
+ const third=screen.getByText('worker · service · package-a · occurrence 2 reported members (1/1)').closest('details')!;
+ expect(first).not.toBe(second);expect(first).not.toBe(third);
+ third.open=true;fireEvent(third,new Event('toggle'));
+ expect(within(screen.getByRole('table',{name:'worker · service · package-a · occurrence 2 member memory (KiB)'})).getByText('task-12')).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'worker · service · package-a · occurrence 1 member memory (KiB)',hidden:true})).toBeNull();
+});
+
+it('uses compact absent-path rows without conflating absent, unavailable and measured zero',()=>{
+ render(<V2CollectorDetail productMode stream="connectivity" detail={{connectivity:{ipv4:{available:true,reachable:true,latency_ms:0,observation_uptime_s:10},gateway:{available:false,reason:'probe_failed_or_incomplete',observation_uptime_s:10}},connectivity_uptime_s:10}}/>);
+ const outcomes=within(screen.getByRole('region',{name:'Reported probe outcomes'}));
+ const table=within(outcomes.getByRole('table'));
+ expect(table.getAllByRole('row')).toHaveLength(3);
+ expect(table.getByRole('rowheader',{name:'ipv4'})).toBeTruthy();
+ expect(table.getByText('0',{exact:true})).toBeTruthy();
+ expect(table.getByText('Test unavailable')).toBeTruthy();
+ expect(outcomes.getByText('Probe failed or incomplete: GATEWAY.')).toBeTruthy();
+ expect(outcomes.getByText('ipv6')).toBeTruthy();
+ expect(outcomes.getByText('dns')).toBeTruthy();
+ expect(table.queryByRole('rowheader',{name:'dns'})).toBeNull();
+ expect(outcomes.getAllByText('Not reported').length).toBeGreaterThan(1);
+});
+
+it('keeps reported IRQ intervals in an explicit native locally scrollable matrix',()=>{
+ render(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['100','0'],delta:[1,0]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:10,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ const region=screen.getByRole('region',{name:'Network interrupt interval counts table scroll area'});
+ expect(region.classList.contains('collector-wide-matrix')).toBe(true);
+ expect(region.tabIndex).toBe(0);
+ expect(within(region).getByRole('columnheader',{name:'CPU 3'})).toBeTruthy();
+ expect(within(region).getByText('0',{exact:true})).toBeTruthy();
+});
+it('places reported association evidence and client controls before radio filtering in the operational view',()=>{
+ render(<V2CollectorDetail productMode stream="wifi" detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32)}],survey:{}},{name:'wlan1',stations_available:true,stations:0,clients:[],survey:{}}]},wifi_uptime_s:10}}/>);
+ const evidence=screen.getByText(/1 individually reported association rows/),clients=screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'}),radio=screen.getByLabelText('Search wireless interfaces');
+ expect(evidence.compareDocumentPosition(clients)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(clients.compareDocumentPosition(radio)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('retains signed slab changes, exact PSI times and reported extended zram counters with absent fields distinct from zero',()=>{
+ const detail={source_uptime_s:20,memory_activity:{uptime_s:20,window_s:10,vm:[],slab:{total_kb:512,reclaimable_kb:200,unreclaimable_kb:312,reclaimable_delta_kb:-32,unreclaimable_delta_kb:0},swap:{total_kb:1024,free_kb:512},psi:[{resource:'memory',scope:'some',avg10:0,avg60:1.25,avg300:null,total_usec:123456,delta_usec:0,interval_pct:0},{resource:'memory',scope:'full',avg10:null,avg60:null,avg300:null,total_usec:789,delta_usec:null,interval_pct:null}],zram:[{name:'zram0',original_bytes:8192,compressed_bytes:4096,allocated_bytes:6144,limit_bytes:0,peak_bytes:8192,same_pages:5,pages_compacted:0,huge_pages:1,huge_pages_since:2,compression_ratio:2,effective_ratio:1.333,failed_reads:0,failed_writes:null,notify_free:7}]},softnet:{uptime_s:20,window_s:null,reason:'unavailable_or_timeout',cores:[]}};
+ render(<V2CollectorDetail stream="pressure" detail={detail}/>);
+ const slab=within(screen.getByRole('row',{name:/Reclaimable slab change/}));
+ expect(slab.getByText('-32',{exact:true})).toBeTruthy();
+ screen.getByText('Exact pressure stall counters').closest('details')!.open=true;
+ const psi=within(screen.getByRole('table',{name:'Pressure stall counters (microseconds)'}));
+ const rows=psi.getAllByRole('row');
+ expect(within(rows[1]).getAllByRole('cell').map(c=>c.textContent)).toEqual(['some','123,456','0']);
+ expect(within(rows[2]).getAllByRole('cell').map(c=>c.textContent)).toEqual(['full','789','Not reported']);
+ screen.getByText('Exact compressed swap measurements').closest('details')!.open=true;
+ const allocation=within(screen.getByRole('table',{name:'Compressed swap allocation and ratios'}));
+ expect(within(allocation.getByRole('row',{name:/zram0/})).getAllByRole('cell').map(c=>c.textContent)).toEqual(['8,192','4,096','6,144','0','8,192','2','1.33']);
+ const io=within(screen.getByRole('table',{name:'Compressed swap page and I/O counters'}));
+ expect(within(io.getByRole('row',{name:/zram0/})).getAllByRole('cell').map(c=>c.textContent)).toEqual(['5','0','1','2','0','Not reported','Not reported','7']);
+});
+
+it('does not infer optional service package absence from false, missing or true service flags',()=>{
+ const base={source_uptime_s:10,services:{adguardhome:false,'cake-autorate':false,'https-dns-proxy':false},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'}};
+ const {rerender}=render(<V2CollectorDetail stream="services" detail={base} productMode/>);
+ for(const name of ['AdGuard Home','CAKE autorate','HTTPS DNS proxy'])expect(screen.getByText(name+': Service reported inactive; installation not established.')).toBeTruthy();
+ expect(screen.queryByText(/not installed/i)).toBeNull();
+ rerender(<V2CollectorDetail stream="services" detail={{...base,services:{adguardhome:true,'cake-autorate':true}}} productMode/>);
+ expect(screen.getByText('AdGuard Home: Service reported active; aggregate statistics not reported.')).toBeTruthy();
+ expect(screen.getByText('CAKE autorate: Service reported active; controller data not reported.')).toBeTruthy();
+ expect(screen.getByText('HTTPS DNS proxy: Service state not established.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="services" detail={{...base,services:{},adguard_stats:{status:'disabled'}}} productMode/>);
+ expect(screen.getByText('AdGuard Home statistics: Aggregate export disabled')).toBeTruthy();
+ expect(screen.queryByText(/not installed/i)).toBeNull();
+});
+it('explains an empty Wi-Fi list only to the degree supported by reported completeness',()=>{
+ const data={wifi:{available:true,radios:[],interfaces_complete:true},wifi_uptime_s:10};
+ const {rerender}=render(<V2CollectorDetail stream="wifi" detail={data} productMode/>);
+ expect(screen.getByText('No active wireless interfaces reported at capture.')).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Wireless interfaces'})).toBeNull();
+ rerender(<V2CollectorDetail stream="wifi" detail={{...data,wifi:{available:true,radios:[]}}} productMode/>);
+ expect(screen.getByText('No wireless interfaces reported; enumeration completeness unknown.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="wifi" detail={{...data,wifi:{available:false,radios:[]}}} productMode/>);
+ expect(screen.getByText('Wi-Fi source unavailable.')).toBeTruthy();
+});
+it('distinguishes empty complete routing scope from unknown WireGuard interface state',()=>{
+ const data={routing_status:{status:'observed',total_interfaces:0,rows:[]},routing_status_uptime_s:10};
+ const {rerender}=render(<V2CollectorDetail stream="routing" detail={data}/>);
+ expect(screen.getByText('WireGuard: no interface reported in this snapshot.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="routing" detail={{...data,routing_status:{...data.routing_status,total_interfaces:2}}}/>);
+ expect(screen.getByText('WireGuard: interface state not established.')).toBeTruthy();
+ expect(screen.queryByText(/not installed/i)).toBeNull();
+});
+
+it('replaces empty CPU measurement tables with explicit unknown reasons and retains zero cumulative values',()=>{
+ render(<V2CollectorDetail stream="cpu" detail={{cpu:{cpu_pct:null,cores:{cpu0:null},modes:{},core_modes:{},scheduler:{ctxt:'0'},observed_cores:1,core_limit:16,window_s:null}}}/>);
+ expect(screen.getByText(/Sampling window: Not reported/)).toBeTruthy();
+ expect(screen.getByText(/Comparable interval not established/)).toBeTruthy();
+ expect(screen.getByText(/0 cores with measured utilization/)).toBeTruthy();
+ expect(screen.getByText(/Unreported CPU time modes: user, nice, system/)).toBeTruthy();
+ expect(screen.getByText(/Per-core time modes not reported for cpu0/)).toBeTruthy();
+ expect(screen.getByText(/Unreported scheduler counters: intr, softirq/)).toBeTruthy();
+ expect(screen.getByText('Aggregate CPU time distribution (%): no rows reported.')).toBeTruthy();
+ expect(screen.getByText('Per-core CPU time modes (%): no rows reported.')).toBeTruthy();
+ expect(within(screen.getByRole('table',{name:'CPU scheduler counters (cumulative)'})).getByText('0')).toBeTruthy();
+});
+it('does not imply absence when the observed qdisc enumeration is incomplete and retains explicit unknown pressure families',()=>{
+ const {rerender}=render(<V2CollectorDetail stream="sqm" detail={{qdiscs:[],qdisc_status:'observed',qdisc_incomplete:true,qdisc_uptime_s:1}}/>);
+ expect(screen.getByText('No supported shaper rows retained; queue enumeration incomplete.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="pressure" detail={{source_uptime_s:10,memory_activity:{uptime_s:10,window_s:null,vm:[],psi:[],zram:[],slab:{total_kb:null,reclaimable_kb:null,unreclaimable_kb:null,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},swap:{total_kb:null,free_kb:null}},softnet:{uptime_s:10,window_s:null,cores:[],softirq:[],invalid_rows:0,omitted_rows:0}}}/>);
+ for(const reason of ['Pressure stall measurements not reported.','Virtual memory activity counters not reported.','Compressed swap measurements not reported.','Network softirq interval counts not reported.'])expect(screen.getByText(reason)).toBeTruthy();
+ expect(screen.getByText(/Comparable network CPU interval not established/)).toBeTruthy();
+});
+
+it('keeps exact large numeric and string counters as unbroken table tokens',()=>{
+ const detail={cpu:{cpu_pct:50,cores:{cpu0:50},modes:{},core_modes:{},scheduler:{ctxt:'18446744073709551615'},observed_cores:1,core_limit:16,window_s:10}};
+ render(<V2CollectorDetail stream="cpu" detail={detail}/>);
+ const token=screen.getByText('18446744073709551615',{exact:true});
+ expect(token.className).toContain('ops-exact-table-counter');
+ expect(token.getAttribute('tabindex')).toBeNull();
+});
+
+it('distinguishes omitted controller evidence, no recent record, and inapplicable DNS metrics',()=>{
+ const base={source_uptime_s:10,services:{'cake-autorate':true,adguardhome:true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'}};
+ const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={{...base,cake_autorate_changes:{status:'no_recent_record'},adguard_stats:{status:'observed',queries:0,blocked_filtering:0,requested_window_s:3600,query_log_enabled:false}}}/>);
+ expect(screen.getByText('Controller configuration not reported; reason unknown.')).toBeTruthy();
+ expect(screen.getByText('Controller summary not reported; reason unknown.')).toBeTruthy();
+ expect(screen.getByText('No recent shaping attempt record.')).toBeTruthy();
+ expect(screen.getByText('Additional protection counts not reported; reason unknown.')).toBeTruthy();
+ expect(screen.getByText('Query-log sample unavailable because query logging is disabled.')).toBeTruthy();
+ const stats=within(screen.getByRole('table',{name:'Aggregate DNS statistics (requested one-hour window)'}));
+ expect(within(stats.getByRole('row',{name:'Queries 0'})).getByText('0')).toBeTruthy();
+ expect(stats.getAllByText('Not applicable (no queries)')).toHaveLength(2);
+ rerender(<V2CollectorDetail productMode stream="services" detail={{...base,cake_autorate_summary:{status:'no_recent_record'},adguard_stats:{status:'observed',queries:3,blocked_filtering:0,requested_window_s:3600,protection:{safe_browsing:0}}}}/>);
+ expect(screen.getByText('No recent controller summary.')).toBeTruthy();
+ expect(screen.getByText('Shaping attempt records not reported; reason unknown.')).toBeTruthy();
+ const protection=within(screen.getByRole('table',{name:'Additional protection counts (requested one-hour window)'}));
+ expect(within(protection.getByRole('row',{name:'Safe browsing replacements 0'})).getByText('0')).toBeTruthy();
+ expect(protection.getAllByText('Not reported')).toHaveLength(2);
+});
+
+it('retains explicit hardware steering failure and distinguishes absent softirq counters from zero',()=>{
+ const base={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,steering:{irqs:[],queues:[],reason:'unavailable_or_oversize'}};
+ const {rerender}=render(<V2CollectorDetail stream="hardware" detail={{...base,cpu_softirq:{}}}/>);
+ expect(screen.getByText('Steering source unavailable or exceeded the capture limit.')).toBeTruthy();
+ expect(screen.getByText('Cumulative software interrupt counters not reported; reason unknown.')).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Cumulative software interrupt counters'})).toBeNull();
+ rerender(<V2CollectorDetail stream="hardware" detail={{...base,cpu_softirq:{NET_RX:'0'}}}/>);
+ expect(within(screen.getByRole('table',{name:'Cumulative software interrupt counters'})).getByText('0')).toBeTruthy();
 });

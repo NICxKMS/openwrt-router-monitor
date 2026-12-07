@@ -1,14 +1,16 @@
 
 // @vitest-environment jsdom
 import {afterEach,describe,it,expect,vi} from 'vitest';
-import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
-import {V2MonthlyUsage,decimalGB,reportedHours} from './V2MonthlyUsage';
+import {render,screen,fireEvent,waitFor,cleanup,within} from '@testing-library/react';
+import {V2MonthlyUsage,decimalGB,reportedHours,periodWidths} from './V2MonthlyUsage';
+import {displayUsage} from './v2-analytics-format';
 import {quotaProgress,readableBytes} from '../lib/v2-format';
 import {freezeRelation} from '../lib/v2-cutover';
 import {ownerApi} from '../lib/client';
 import {downloadV2Export} from '../lib/v2-export';
 vi.mock('../lib/v2-export',()=>({downloadV2Export:vi.fn()}));
 vi.mock('../lib/client',()=>({db:null,configured:false,ownerApi:vi.fn()}));
+function openContext(){const el=screen.getByText('Change period type or ledger');if(!(el.parentElement as HTMLDetailsElement).open)fireEvent.click(el);}
 const device='00000000-0000-4000-8000-000000000001';
 const usage={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:'10000000',tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null}};
 const summary=(mode:string)=>({mode,start_date:mode==='calendar_month'?'2026-11-01':'2026-11-08',end_date:mode==='calendar_month'?'2026-12-01':'2026-12-08',start_at:mode==='calendar_month'?'2026-10-31T18:30:00Z':'2026-11-07T18:30:00Z',end_at:mode==='calendar_month'?'2026-11-30T18:30:00Z':'2026-12-07T18:30:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',current:usage,previous:usage});
@@ -22,14 +24,26 @@ describe('V2 monthly usage card',()=>{
  it('switches modes without saving policy, and navigates using the pinned revision',async()=>{
   vi.mocked(ownerApi).mockImplementation(async(path)=>{const params=new URLSearchParams(path.split('?')[1]);const current=summary(params.get('mode')==='billing_cycle'?'billing_cycle':'calendar_month');return params.get('reference')==='2026-11-07T18:29:59.999Z'&&params.get('revision')==='1'?{...current,start_date:'2026-10-08',end_date:'2026-11-08',start_at:'2026-10-07T18:30:00Z',end_at:'2026-11-07T18:30:00Z',previous_start_date:'2026-09-08'}:current;});
   render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
-  await screen.findByText(/2026-11-01 → 2026-12-01/);
-  fireEvent.click(screen.getByRole('button',{name:'Billing cycle'}));
-  await screen.findByText(/2026-11-08 → 2026-12-08/);
+  await screen.findByText(/2026-11-01 → 2026-12-01/,{selector:'.analytics-range'});
+  openContext();fireEvent.click(screen.getByRole('button',{name:'Billing cycle'}));
+  await screen.findByText(/2026-11-08 → 2026-12-08/,{selector:'.analytics-range'});
   expect(vi.mocked(ownerApi).mock.calls.every(c=>c[2]==='GET')).toBe(true);
   fireEvent.click(screen.getByRole('button',{name:'Previous period'}));
-  await screen.findByText(/2026-10-08 → 2026-11-08 \(end exclusive\)/);
+  await screen.findByText(/2026-10-08 → 2026-11-08 \(end exclusive\)/,{selector:'.analytics-range'});
   const params=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)?.[0].split('?')[1]);
   expect(params.get('revision')).toBe('1');expect(params.get('reference')).toBe('2026-11-07T18:29:59.999Z');
+  const reads=vi.mocked(ownerApi).mock.calls.length;
+  openContext();fireEvent.click(screen.getByRole('button',{name:'Billing cycle'}));
+  expect(screen.getByLabelText('Traffic scope').getAttribute('aria-describedby')).toBe('billing-context-change-note');
+  expect(screen.getByText(/Changing the period type or ledger opens the current period/)).toBeTruthy();
+  expect(vi.mocked(ownerApi).mock.calls).toHaveLength(reads);
+  expect(screen.getByText(/2026-10-08 → 2026-11-08 \(end exclusive\)/,{selector:'.analytics-range'})).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Return to current period'}));
+  await screen.findByText(/2026-11-08 → 2026-12-08/,{selector:'.analytics-range'});
+  expect(screen.getByRole('button',{name:'Current period'})).toHaveProperty('disabled',true);
+  const latest=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)?.[0].split('?')[1]);
+  expect(latest.has('reference')).toBe(false);expect(latest.has('revision')).toBe(false);expect(latest.get('scope')).toBe('combined');
+  expect(vi.mocked(ownerApi).mock.calls.every(c=>c[2]==='GET')).toBe(true);
  });
  it('saves a revisioned custom day and timezone separately',async()=>{
   vi.mocked(ownerApi).mockImplementation(async(path)=>path.endsWith('/billing-policy')?{revision:'2'}:summary('calendar_month'));
@@ -60,7 +74,7 @@ it('switches independent uplink ledgers without adding totals or applying combin
  localStorage.setItem('nicx-v2-usage:'+device,'billing_cycle');
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
  await screen.findByText(/ISP quota:/);
- fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ openContext();fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
  await screen.findByText(/No exactly attributed observations for this uplink/);
  expect(screen.queryByText(/ISP quota:/)).toBeNull();
  expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('scope=usbwan');
@@ -116,8 +130,8 @@ it('exports only the selected ledger and exact comparison values without another
   return {...summary('calendar_month'),scope,policy_revision:'9007199254740993',current:exact};
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
- await screen.findByText(/2026-11-01 → 2026-12-01/);
- fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ await screen.findByText(/2026-11-01 → 2026-12-01/,{selector:'.analytics-range'});
+ openContext();fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
  await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('scope=usbwan'));
  await waitFor(()=>expect((screen.getByRole('button',{name:'Export usage JSON'}) as HTMLButtonElement).disabled).toBe(false));
  const reads=vi.mocked(ownerApi).mock.calls.length;
@@ -147,7 +161,7 @@ it('edits only the selected uplink, clears old navigation on switching and shows
  await screen.findByText('ISP quota: 250 GB');
  fireEvent.click(screen.getByRole('button',{name:'Previous period'}));
  await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('revision=1'));
- fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ openContext();fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
  await screen.findByText('ISP quota: 75 GB');
  expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).not.toContain('reference=');
  expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).not.toContain('revision=');
@@ -167,12 +181,15 @@ it('discovers arbitrary retained scopes lazily, pages without accumulating and p
   return {...summary('calendar_month'),scope,policy_scope:scope,policy_revision:scope==='combined'?'1':'3',timezone:scope==='combined'?'Asia/Kolkata':'UTC',current:{...usage,rx_bytes_exact:scope==='combined'?null:'18446744073709551615',tx_bytes_exact:scope==='combined'?null:'0'}};
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
- await screen.findByText(/2026-11-01 → 2026-12-01/);
+ await screen.findByText(/2026-11-01 → 2026-12-01/,{selector:'.analytics-range'});
  expect(vi.mocked(ownerApi).mock.calls.some(c=>c[0].includes('billing-scopes'))).toBe(false);
- fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
+ openContext();fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
  await screen.findByText(scopeA,{exact:true});
  expect(screen.getByText('Not in last reported topology (retained)')).toBeTruthy();
- fireEvent.click(screen.getByRole('button',{name:'View ledger '+scopeB}));
+ const openLedger=screen.getByRole('button',{name:'View ledger '+scopeB});
+ expect(openLedger.textContent).toBe('View ledger');
+ expect(openLedger.getAttribute('aria-describedby')).toBe('billing-context-change-note');
+ fireEvent.click(openLedger);
  await screen.findByText('18446744073709551615 B (exact)');
  expect((screen.getByLabelText('Traffic scope') as HTMLSelectElement).value).toBe(scopeB);
  fireEvent.click(screen.getByRole('button',{name:'Next identities'}));
@@ -192,8 +209,8 @@ it('rejects a wrong-device catalog and an out-of-order continuation',async()=>{
   return summary('calendar_month');
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
- await screen.findByText(/2026-11-01 → 2026-12-01/);
- fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
+ await screen.findByText(/2026-11-01 → 2026-12-01/,{selector:'.analytics-range'});
+ openContext();fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
  await screen.findByText('Unexpected billing catalog device or continuation');
  expect(screen.queryByRole('button',{name:'View ledger '+scopeA})).toBeNull();
  wrong=false;fireEvent.click(screen.getByRole('button',{name:'Refresh identities'}));
@@ -261,9 +278,9 @@ it('compares recorded periods without treating a missing period as zero or reque
  vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,rx_bytes_exact:'0',tx_bytes_exact:'0'},previous:{...usage,rx_bytes_exact:null,tx_bytes_exact:null}});
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
  const comparison=await screen.findByRole('region',{name:'Reported usage comparison'});
- expect(comparison.textContent).toContain('Selected period0.00 GB');
- expect(comparison.textContent).toContain('Previous period—');
- expect(comparison.querySelectorAll('[data-missing=true]')).toHaveLength(1);
+ expect(comparison.textContent).toContain('Selected period0 B');
+ expect(comparison.textContent).toContain('Previous periodNot reported');
+ expect(comparison.querySelectorAll('[data-missing=true]')).toHaveLength(2);
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
 
@@ -286,8 +303,8 @@ it('keeps product scope controls mounted during a ledger change and a failed rea
   return {...summary('calendar_month'),scope:'combined'};
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0} periodDaily/>);
- await screen.findByText(/2026-11-01 → 2026-12-01/);
- const selector=screen.getByLabelText('Traffic scope');
+ await screen.findByText(/2026-11-01 → 2026-12-01/,{selector:'.analytics-range'});
+ openContext();const selector=screen.getByLabelText('Traffic scope');
  selector.focus();
  fireEvent.change(selector,{target:{value:'wan'}});
  await waitFor(()=>expect(release).toBeDefined());
@@ -303,4 +320,112 @@ it('keeps product scope controls mounted during a ledger change and a failed rea
  expect(screen.queryByText('Exactly attributed observed bytes (not ISP meter)')).toBeNull();
  fireEvent.change(selector,{target:{value:'combined'}});
  await screen.findByText('Calendar month · Combined WAN');
+});
+
+it('compares directions with a common exact byte denominator, not floating point totals',()=>{
+ expect(periodWidths('18446744073709551615','18446744073709551615',36893488147419103230n)).toEqual([50,50]);
+ expect(periodWidths('0','0',100n)).toEqual([0,0]);
+ expect(periodWidths('1',null,100n)).toBeNull();
+ expect(periodWidths('0','0',0n)).toBeNull();
+});
+
+it('compares unequal recorded totals with independent partial coverage and no extra read',async()=>{
+ const coverage={elapsed_ms:'100000',rx_observed_wall_ms:'75000',tx_observed_wall_ms:'25000',rx_unconfirmed_ms:'25000',tx_unconfirmed_ms:'75000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false};
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,wall_coverage:coverage},previous:{...usage,rx_bytes_exact:'250000000',tx_bytes_exact:'250000000',wall_coverage:{...coverage,rx_observed_wall_ms:'50000',rx_unconfirmed_ms:'50000'}}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} periodDaily/>);
+ const compare=await screen.findByRole('region',{name:'Reported usage comparison'});
+ const rows=compare.querySelectorAll('.monitor-period-row');
+ expect(rows).toHaveLength(2);
+ expect(within(rows[0] as HTMLElement).getByText('1.5 GB')).toBeTruthy();
+ expect(within(rows[1] as HTMLElement).getByText('500 MB')).toBeTruthy();
+ expect(rows[0].textContent).toContain('75.00%');
+ expect(rows[1].textContent).toContain('50.00%');
+ expect((rows[1].querySelector('[data-direction="rx"]') as HTMLElement).style.width).toBe('16.66%');
+ const nav=screen.getByRole('group',{name:'Period navigation'});
+ expect(nav.compareDocumentPosition(compare)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ openContext();
+ const primary=screen.getByRole('region',{name:'Billing period and ledger controls'});
+ const secondary=screen.getByRole('region',{name:'Additional ledger controls'});
+ const total=screen.getByText('Recorded total');
+ expect(primary.compareDocumentPosition(total)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(nav.compareDocumentPosition(total)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(primary.contains(secondary)).toBeTruthy();
+ expect(within(secondary).getByRole('button',{name:'Browse retained uplink identities'})).toBeTruthy();
+
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+
+it('distinguishes positive below-scale usage from measured zero without inflating bars or quota',async()=>{
+ expect(displayUsage('1')).toBe('1 B');
+ expect(displayUsage('0')).toBe('0 B');
+ expect(displayUsage(null)).toBe('Not reported');
+ expect(displayUsage('500000000')).toBe('500 MB');
+ vi.mocked(ownerApi).mockResolvedValue({...summary('billing_cycle'),scope:'combined',policy_scope:'combined',quota_gb:1000,current:{...usage,rx_bytes_exact:'1',tx_bytes_exact:'0'},previous:{...usage,rx_bytes_exact:'18446744073709551615',tx_bytes_exact:'0'}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} initialCycle/>);
+ const comparison=await screen.findByRole('region',{name:'Reported usage comparison'});
+ const selected=comparison.querySelector('.monitor-period-row') as HTMLElement;
+ expect(within(selected).getByText('1 B')).toBeTruthy();
+ expect(within(selected).getByText('Nonzero direction below bar scale')).toBeTruthy();
+ expect(selected.querySelector('[data-zero=true]')).toBeNull();
+ expect((selected.querySelector('[data-direction="rx"]') as HTMLElement).style.width).toBe('0%');
+ expect(screen.getByText('<0.01% recorded')).toBeTruthy();
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+it('keeps tiny positive reported coverage distinct from zero in both summary and progress',async()=>{
+ const wall={elapsed_ms:'86400000',rx_observed_wall_ms:'1',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'86399999',tx_unconfirmed_ms:'86400000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false};
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,wall_coverage:wall}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText('Download: <0.01% of elapsed wall time reported');
+ expect(screen.getByText('Upload: 0.00% of elapsed wall time reported')).toBeTruthy();
+ const progress=screen.getByLabelText('Download reported wall-time coverage') as HTMLProgressElement;
+ expect(progress.value).toBeGreaterThan(0);
+ expect(progress.getAttribute('aria-valuetext')).toBe('<0.01%');
+ expect(screen.getByText('(1 ms / 86400000 ms exact)')).toBeTruthy();
+});
+
+it('shows an unbounded exact quota ratio and overage without claiming ISP remaining allowance',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue({...summary('billing_cycle'),scope:'combined',policy_scope:'combined',quota_gb:1,current:{...usage,rx_bytes_exact:'1250000000',tx_bytes_exact:'500000000'}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} initialCycle/>);
+ const progress=await screen.findByLabelText('Known usage as a share of quota') as HTMLProgressElement;
+ expect(progress.value).toBe(100);
+ expect(progress.getAttribute('aria-valuetext')).toBe('175% recorded against configured quota');
+ expect(screen.getByText('1750000000 B / 1000000000 B')).toBeTruthy();
+ expect(screen.getByText('750 MB recorded above configured quota')).toBeTruthy();
+ expect(screen.getByText(/not guaranteed remaining allowance/)).toBeTruthy();
+ expect(screen.getByText('Recorded total').compareDocumentPosition(progress)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(progress.compareDocumentPosition(screen.getByRole('region',{name:'Reported usage comparison'}))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+it('plots a known direction independently without fabricating a combined period total',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,rx_bytes_exact:'1000000000',tx_bytes_exact:null}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ const comparison=await screen.findByRole('region',{name:'Reported usage comparison'});
+ const row=comparison.querySelector('.monitor-period-row')!;
+ expect(row.querySelector('strong')?.textContent).toBe('Not reported');
+ expect(row.querySelector('.analytics-period-partial [data-direction=rx]')).toBeTruthy();
+ expect(row.querySelector('.analytics-period-partial [data-direction=tx]')).toBeNull();
+ expect(row.querySelectorAll('[data-missing=true]')).toHaveLength(1);
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+it('explains the parent calendar reset before changing a daily-first period',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const params=new URLSearchParams(path.split('?')[1]);
+  if(path.includes('/daily-usage?'))return {device_id:device,scope:'combined',timezone:'Asia/Kolkata',from:params.get('from'),to:params.get('to'),computed_at:'2026-12-06T00:00:00Z',rows:[]};
+  return params.has('reference')?{...summary('calendar_month'),start_date:'2026-10-01',end_date:'2026-11-01',start_at:'2026-09-30T18:30:00Z',end_at:'2026-10-31T18:30:00Z',previous_start_date:'2026-09-01'}:summary('calendar_month');
+ });
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} initialDaily periodDaily/>);
+ const nav=await screen.findByRole('group',{name:'Period navigation'});
+ expect(nav.getAttribute('aria-describedby')).toBe('daily-parent-period-note');
+ expect(screen.getByText(/Changing it resets the independent daily range and draft/)).toBeTruthy();
+ await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[0].includes('/daily-usage?'))).toHaveLength(1));
+ fireEvent.click(within(nav).getByRole('button',{name:'Previous period'}));
+ await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[0].includes('/daily-usage?'))).toHaveLength(2));
+ const last=new URLSearchParams(vi.mocked(ownerApi).mock.calls.filter(c=>c[0].includes('/daily-usage?')).at(-1)![0].split('?')[1]);
+ expect(last.get('from')).toBe('2026-10-01');
+ expect(last.get('to')).toBe('2026-11-01');
+ expect(last.get('scope')).toBe('combined');
 });

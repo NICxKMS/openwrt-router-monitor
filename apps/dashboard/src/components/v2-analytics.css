@@ -1,0 +1,245 @@
+/* Analytics lane: a measured instrument panel. Only lane-owned surfaces. */
+.analytics-history,.analytics-billing,.analytics-daily,.analytics-instrument,.analytics-firmware,.analytics-session,.analytics-archive{min-width:0}
+.analytics-kicker{font-size:.75rem;letter-spacing:.045em;font-weight:600;color:var(--muted)}
+.analytics-count{font-size:.875rem;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
+.analytics-kicker{text-transform:uppercase}
+.analytics-count{text-align:end;overflow-wrap:anywhere}
+.analytics-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;min-width:0}
+.analytics-heading h3,.analytics-heading h4{margin:0;font-size:1rem;letter-spacing:-.02em}
+.analytics-heading p{margin:4px 0 0}
+.analytics-range{border-inline-start:2px solid var(--accent);padding:9px 12px;background:var(--surface-2);display:grid;gap:4px;overflow-wrap:anywhere}
+.analytics-range p{margin:0;font-variant-numeric:tabular-nums}
+.analytics-filters{padding-block:12px;border-block:1px solid var(--border);align-items:end}
+.analytics-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.analytics-toolbar .button{min-height:36px}
+.analytics-instrument{padding:14px 16px;border:1px solid var(--border);border-radius:6px;display:grid;gap:12px;background:var(--surface)}
+.analytics-plot{container-type:inline-size;min-width:0;max-width:100%;overflow:hidden}
+.analytics-plot .monitor-history-plot{width:100%;height:auto;max-height:none;min-height:0;display:block}
+.analytics-plot .analytics-gridline{stroke:var(--border);stroke-width:1;vector-effect:non-scaling-stroke}
+.analytics-plot .monitor-axis-label,.analytics-axis-measure .monitor-axis-label{fill:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.analytics-plot .monitor-axis-unit,.analytics-axis-measure .monitor-axis-unit{fill:var(--text);font-size:12px;font-weight:600}
+.analytics-plot circle,.analytics-plot rect{vector-effect:non-scaling-stroke}
+.analytics-instrument .monitor-point-inspector{border:0;border-inline-start:2px solid var(--accent);border-radius:0;background:var(--surface-2);padding:12px;min-width:0}
+.analytics-instrument .monitor-point-inspector strong{overflow-wrap:anywhere;font-size:clamp(1rem,2.4vw,1.375rem)}
+.analytics-instrument .monitor-point-inspector time{font-variant-numeric:tabular-nums}
+.analytics-instrument .monitor-point-inspector label{max-width:100%;min-width:0}
+.analytics-legend{display:flex;flex-wrap:wrap;align-items:center;gap:7px 16px;font-size:.8rem}
+.analytics-shape-legend>span{display:inline-flex;align-items:center;gap:7px;overflow-wrap:anywhere}
+.analytics-shape-legend>span:before{content:"";width:10px;height:10px;flex:0 0 10px;border-radius:50%;background:var(--chart-primary)}
+.analytics-shape-legend>span[data-series="1"]:before{border-radius:0;background:var(--chart-secondary)}
+.analytics-table{max-width:100%;min-width:0;border:1px solid var(--border);border-radius:4px;overflow:auto}
+.analytics-table table{font-variant-numeric:tabular-nums}
+.analytics-table caption{text-align:start;padding:10px 12px;font-weight:600;background:var(--surface)}
+.analytics-table th,.analytics-table td{padding:10px 12px;vertical-align:top}
+.analytics-table tbody tr:nth-child(even){background:var(--surface-2)}
+.analytics-daily .monitor-daily-chart{padding:12px 0;margin:0;gap:12px}
+.analytics-daily .monitor-daily-chart figcaption{font-weight:400}
+.analytics-daily .monitor-chart-legend .analytics-zero-key:before{background:transparent;border:1px solid var(--text);border-radius:50%;width:8px;height:8px}
+.analytics-daily .monitor-chart-legend .analytics-missing-key:before{height:0;border-bottom:1px dashed var(--muted);background:transparent}
+.analytics-daily .monitor-daily-row{grid-template-columns:minmax(52px,auto) minmax(0,1fr) minmax(68px,auto);gap:8px;border:0;border-bottom:1px solid var(--border);border-radius:0;padding:9px 8px}
+.analytics-daily .monitor-daily-row[aria-pressed=true]{box-shadow:inset 2px 0 var(--accent);background:var(--accent-bg)}
+.analytics-daily .monitor-daily-track{height:13px;position:relative;background:var(--surface-2);overflow:visible;border-radius:2px}
+.analytics-daily .monitor-daily-track[data-missing=true]{background:transparent;border-bottom:1px dashed var(--muted)}
+.analytics-daily .monitor-daily-track[data-zero=true]:before,.analytics-period .monitor-period-track[data-zero=true]:before{content:"";position:absolute;left:1px;top:50%;width:7px;height:7px;border:1px solid var(--text);border-radius:50%;transform:translateY(-50%)}
+.analytics-daily .monitor-daily-track[data-subpixel=true]:before{content:"";position:absolute;left:1px;top:50%;width:2px;height:9px;background:var(--chart-primary);transform:translateY(-50%)}
+.analytics-daily .monitor-daily-track[data-direction=tx][data-subpixel=true]:before{background:var(--chart-secondary)}
+.analytics-daily .product-daily-values{font-size:.75rem;max-width:18ch;font-variant-numeric:tabular-nums}
+.analytics-daily .product-day-inspector{border:0;border-inline-start:2px solid var(--accent);border-radius:0;padding:12px;background:var(--surface-2)}
+.analytics-billing .analytics-direction-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;border-block:1px solid var(--border);margin:12px 0}
+.analytics-billing .analytics-direction-split>div{border:0;border-radius:0;background:transparent;padding:12px 10px;min-width:0}
+.analytics-billing .analytics-direction-split>div+div{border-inline-start:1px solid var(--border)}
+.analytics-billing .analytics-direction-split>div:first-child strong{color:var(--chart-primary)}
+.analytics-billing .analytics-direction-split>div:last-child strong{color:var(--chart-secondary)}
+.analytics-billing .billing-total{gap:4px;margin-block:8px 12px}
+.analytics-billing .billing-total strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;font-size:clamp(1.8rem,4vw,2.9rem)}
+.analytics-period .monitor-period-track{position:relative;height:12px;overflow:visible;border-radius:2px}
+.analytics-period .monitor-period-row{grid-template-columns:minmax(0,1fr) auto}
+.analytics-period .monitor-period-row strong{text-align:end}
+.analytics-coverage{border-block-start:1px solid var(--border);padding-top:12px}
+.analytics-coverage-row{display:grid;grid-template-columns:minmax(0,1fr);gap:5px}
+.analytics-coverage-row progress{width:100%;height:9px;accent-color:var(--chart-primary)}
+.analytics-coverage-row[data-direction=tx] progress{accent-color:var(--chart-secondary)}
+.analytics-firmware .analytics-boot-form{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:12px}
+.analytics-firmware .analytics-boot-form>p{grid-column:1/-1;margin:0}
+.analytics-session .product-session-item{border:0;border-radius:0;background:transparent;padding:10px}
+.analytics-session-value{display:grid;gap:2px}
+.analytics-session-value strong{font-size:1.25rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.analytics-archive .analytics-archive-export{border-top:1px solid var(--border);padding-top:14px}
+@media(max-width:600px){
+ .analytics-instrument{padding:10px 8px;gap:10px}
+ .analytics-toolbar .button{min-height:44px}
+ .analytics-heading{gap:4px 8px}
+ .analytics-count{text-align:start}
+ .analytics-firmware .analytics-boot-form{grid-template-columns:minmax(0,1fr)}
+ .analytics-daily .monitor-daily-row{padding:8px 4px;grid-template-columns:42px minmax(0,1fr);gap:5px 8px;min-height:44px}
+ .analytics-session .product-session-item{padding:9px 6px}
+ .analytics-period .monitor-period-track{grid-column:1/-1}
+}
+
+.analytics-daily .monitor-chart-legend .analytics-subpixel-key:before{width:2px;height:9px;background:var(--chart-primary)}
+.analytics-coverage-brief{display:grid;gap:4px;border-inline-start:2px solid var(--border);padding:8px 10px;background:var(--surface-2);min-width:0;font-variant-numeric:tabular-nums}
+.analytics-period .monitor-period-track{display:flex}
+.analytics-period .monitor-period-track>span{flex-shrink:0}
+.analytics-period .monitor-period-track>span[data-direction=rx]{background:var(--chart-primary)}
+.analytics-period .analytics-period-detail,.analytics-period .analytics-coverage-brief{grid-column:1/-1}
+.analytics-period-detail{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--muted);font-size:.8rem}
+.analytics-direction-legend>span{display:inline-flex;gap:6px;align-items:center}
+.analytics-direction-legend>span:before{content:"";width:12px;height:9px;flex:0 0 12px;background:var(--chart-primary)}
+.analytics-direction-legend>span.analytics-missing-key:before{height:0;background:none;border-bottom:1px dashed var(--muted)}
+.analytics-period .analytics-coverage-compact{border:0;background:transparent;padding:2px 0 6px;gap:2px}
+.analytics-direction-legend>span.analytics-zero-key:before{background:transparent;border:1px solid var(--text);border-radius:50%;width:8px;height:8px}
+.analytics-period .monitor-period-track>span[data-direction=tx],.analytics-direction-legend>span[data-direction=tx]:before{background:var(--chart-secondary);background:repeating-linear-gradient(135deg,var(--chart-secondary) 0 4px,var(--surface) 4px 5px)}
+.analytics-daily .product-daily-exact table{min-width:720px}
+.analytics-daily .product-daily-exact th{white-space:normal}
+.analytics-daily .product-daily-exact td{white-space:normal;overflow-wrap:normal;word-break:normal}
+.analytics-daily .product-daily-exact td:nth-child(2),.analytics-daily .product-daily-exact td:nth-child(3){white-space:nowrap}
+.analytics-exact{font-variant-numeric:tabular-nums;overflow-wrap:normal;word-break:normal;max-width:100%;overflow-x:auto}
+.analytics-billing .product-quota progress{width:100%;height:10px;accent-color:var(--accent)}
+.analytics-billing .product-quota progress::-webkit-progress-bar{background:var(--surface);border:1px solid var(--border);border-radius:3px}
+.analytics-billing .product-quota progress::-webkit-progress-value{background:var(--accent);border-radius:2px}
+.analytics-billing-controls{display:grid;gap:8px;min-width:0;padding-block:10px 0;border-top:1px solid var(--border)}
+.analytics-billing-controls .monitor-usage-controls{margin:0;grid-template-columns:minmax(0,auto) minmax(0,1fr);align-items:end;gap:8px 16px}
+.analytics-billing-controls .monitor-usage-controls>[role=group]{display:flex;gap:4px;flex-wrap:wrap}
+.analytics-ledger-actions{display:flex;align-items:start;gap:8px 16px;flex-wrap:wrap}
+.analytics-ledger-actions details{align-self:center;flex:1;min-width:180px}
+.analytics-ledger-note{margin:0}
+.analytics-period-context{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;margin:10px 0 12px}
+.analytics-period-context .analytics-range{margin:0;background:transparent;padding:3px 8px;display:block}
+.analytics-billing .product-usage-leading{border:0;background:transparent;padding:8px 0;border-bottom:1px solid var(--border);border-radius:0}
+.analytics-history-context{display:flex;align-items:end;flex-wrap:wrap;gap:8px 16px}
+.analytics-history-context>label{flex:1 1 180px;min-width:0}
+.analytics-history-context .monitor-range-presets{margin:0}
+.analytics-history-actions{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:start}
+@media(max-width:600px){
+ .analytics-billing-controls .monitor-usage-controls{grid-template-columns:minmax(0,1fr)}
+ .analytics-period-context{align-items:start;flex-direction:column}
+ .analytics-history-context>label{flex-basis:100%}
+}
+
+/* Keep selected context and period navigation above the measurement;
+   persistent ledger selection and discovery follow it. */
+.analytics-ledger-secondary{display:grid;gap:8px;padding-block:0 10px;margin-top:8px}
+.analytics-period-context .analytics-toolbar{gap:4px}
+.analytics-coverage-row[data-direction=rx] progress::-webkit-progress-value{background:var(--chart-primary)}
+.analytics-coverage-row[data-direction=rx] progress::-moz-progress-bar{background:var(--chart-primary)}
+.analytics-coverage-row[data-direction=tx] progress::-webkit-progress-value{background:var(--chart-secondary)}
+.analytics-coverage-row[data-direction=tx] progress::-moz-progress-bar{background:var(--chart-secondary)}
+@media(max-width:600px){
+ .analytics-billing-controls .monitor-usage-controls>[role=group]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .analytics-billing-controls .monitor-usage-controls>[role=group] .button{min-height:44px}
+ .analytics-period-context{margin:8px 0;gap:6px}
+ .analytics-period-context .analytics-toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .analytics-period-context .analytics-toolbar .button{padding-inline:5px;min-height:44px}
+ .analytics-daily .product-daily-values{grid-column:2;max-width:none;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;text-align:start}
+ .analytics-daily .product-daily-values>span{white-space:normal;max-width:100%}
+ .analytics-ledger-actions .button,.analytics-ledger-actions summary{min-height:44px}
+}
+
+.analytics-selected-ledger{margin:0;font-weight:600}
+.analytics-usage-leading,.analytics-billing .product-usage-leading{display:grid;gap:8px;padding-block:4px 12px}
+
+/* Billing context is a deliberate secondary editor. The accepted result
+   retains its own visible scope; opening the editor does not read the catalog. */
+.analytics-context-editor{border-block-end:1px solid var(--border);padding:0 0 6px;margin:0;min-width:0}
+.analytics-context-editor>summary{font-size:.875rem;font-weight:600;cursor:pointer;min-height:36px;align-content:center}
+.analytics-context-editor .analytics-billing-controls{border:0;padding-block:8px 4px}
+.analytics-context-editor .analytics-ledger-secondary{margin-top:0;padding-block:0 8px}
+.analytics-selected-ledger{font-size:.875rem;overflow-wrap:anywhere}
+.analytics-period-context{margin:4px 0 6px}
+.analytics-period-context .analytics-range{border:0;padding:0}
+.analytics-billing .analytics-direction-split{margin:4px 0}
+.analytics-billing .analytics-direction-split>div{padding:8px 10px}
+.analytics-billing .billing-total{margin:4px 0;gap:3px}
+.analytics-coverage-brief{border:0;background:none;padding:4px 0;gap:2px}
+.analytics-daily .monitor-daily-rows{gap:0}
+.analytics-daily .monitor-daily-row{padding-block:5px}
+.analytics-daily .monitor-daily-tracks[data-skipped=true]{opacity:.5}
+@media(max-width:600px){
+ .analytics-context-editor>summary{min-height:44px}
+ .analytics-billing .analytics-direction-split>div{padding:6px 8px}
+ .analytics-daily .monitor-daily-row{min-height:44px}
+}
+
+.analytics-investigation .analytics-track{border:0;border-block-start:1px solid var(--border);border-radius:0;background:transparent;padding:12px 0;gap:8px}
+.analytics-investigation .analytics-track .monitor-point-inspector{background:transparent;border:0;padding:4px 0}
+.analytics-match-context{display:grid;gap:4px;border-block:1px solid var(--border);padding:10px 0}
+.analytics-match-context>p{margin:0}
+.analytics-match-context>strong{font-size:1.125rem}
+.analytics-session-waiting{padding:8px 0;border-block-start:1px solid var(--border);display:grid;gap:4px}
+.analytics-session-waiting .product-section-title{gap:6px}
+.analytics-session-waiting .product-section-title>svg{display:none}
+.analytics-session-waiting h3{font-size:.875rem;margin:0}
+.analytics-session-waiting p{margin:0}
+.analytics-investigation .analytics-shared-ruler{min-width:0;margin-top:-4px}
+.analytics-instrument .monitor-point-inspector strong{overflow-wrap:normal;overflow-x:auto;max-width:100%;display:block}
+@media(forced-colors:active){
+ .analytics-plot .analytics-gridline{stroke:GrayText}
+ .analytics-plot .monitor-axis-label,.analytics-plot .monitor-axis-unit,.analytics-axis-measure .monitor-axis-unit{fill:CanvasText}
+ .analytics-plot circle,.analytics-plot rect:not([opacity]){stroke:CanvasText}
+ .analytics-daily .monitor-daily-track[data-missing=true]{border-bottom-color:CanvasText}
+ .analytics-daily .monitor-daily-track[data-zero=true]:before,.analytics-period .monitor-period-track[data-zero=true]:before{border-color:CanvasText}
+ .analytics-daily .monitor-daily-track[data-subpixel=true]:before{background:CanvasText}
+}
+.analytics-loss-table td{text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
+.analytics-loss-table th{white-space:normal;min-width:8ch}
+.analytics-buffer-evidence{border-block-start:1px solid var(--border);padding-block-start:8px;display:grid;gap:4px}
+.analytics-buffer-evidence h4,.analytics-buffer-evidence p{margin:0}
+
+.analytics-history-values{display:grid;gap:4px;min-width:0}
+.analytics-exact-token{white-space:nowrap;font-variant-numeric:tabular-nums;overflow-wrap:normal;word-break:normal}
+.analytics-history-records table{min-width:34rem;table-layout:auto}
+.analytics-history-records td:first-child{min-width:12rem}
+.analytics-history-records td .button{white-space:nowrap;overflow-wrap:normal}
+
+.analytics-view-controls{min-width:0}
+.analytics-view-controls>summary{min-height:36px;align-content:center;cursor:pointer}
+.analytics-view-controls .analytics-toolbar{padding-block:4px}
+@media(max-width:600px){.analytics-view-controls>summary{min-height:44px}}
+.analytics-history-records tr[data-inspected=true]{outline:2px solid var(--accent);outline-offset:-2px}
+.analytics-record-inspector{min-width:0;max-width:100%}
+.analytics-record-inspector>.analytics-heading{align-items:center}
+.analytics-record-inspector>.analytics-heading h3:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.analytics-period-partial{grid-column:1/-1;display:grid;gap:6px}
+.analytics-period-partial>p{margin:0}
+.analytics-period-partial>div{display:grid;grid-template-columns:minmax(70px,auto) minmax(0,1fr);gap:8px;align-items:center}
+.analytics-period-partial .monitor-period-track{grid-column:auto}
+.analytics-axis-measure{position:absolute;visibility:hidden;pointer-events:none;overflow:hidden}
+
+/* History has two heterogeneous fields, not a large numeric matrix.
+   On phones keep every row's time and value visible without lateral panning.
+   Explicit table/row/cell roles accompany the responsive display change. */
+@media(max-width:600px){
+ .analytics-history-records table{min-width:0;width:100%;display:block}
+ .analytics-history-records caption{display:block;text-align:start;white-space:normal}
+ .analytics-history-records thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .analytics-history-records tbody{display:block}
+ .analytics-history-records tbody tr{display:grid;grid-template-columns:minmax(0,1fr);border-block-start:1px solid var(--border);padding:8px 10px;gap:4px}
+ .analytics-history-records tbody td{display:block;min-width:0;padding:0;border:0;overflow-wrap:normal}
+ .analytics-history-records tbody td:first-child{min-width:0;font-size:.875rem;color:var(--muted)}
+ .analytics-history-records .analytics-exact-token{display:inline-block;max-width:100%;overflow-x:auto;vertical-align:bottom}
+ .analytics-history-actions .analytics-toolbar{gap:6px}
+}
+
+/* Constrain the disclosure itself, not only its scrolling child. An open
+   wide exact matrix must never enlarge the grid track or the summary hit box. */
+.analytics-investigation{min-width:0;max-width:100%}
+.analytics-investigation .analytics-track{grid-template-columns:minmax(0,1fr);min-width:0;max-width:100%}
+.analytics-track-records{min-width:0;max-width:100%;width:100%;box-sizing:border-box}
+.analytics-track-records>summary{display:list-item;box-sizing:border-box;min-width:0;max-width:100%;min-height:36px;cursor:pointer;overflow-wrap:anywhere;padding-block:8px}
+.analytics-track-records>.analytics-table{min-width:0;max-width:100%;width:100%;box-sizing:border-box;overflow-x:auto}
+@media(max-width:600px){.analytics-track-records>summary{min-height:44px}}
+
+.analytics-period-stepper .analytics-return-current{font-size:.85rem;justify-self:start;grid-column:1/-1;width:auto}
+
+/* Show the inspected date/bucket in the exact table without scrolling it
+   automatically or changing the local selection or query scope. */
+.analytics-daily .product-daily-exact tr[data-inspected=true],
+.analytics-track-records tr[data-inspected=true]{outline:2px solid var(--accent);outline-offset:-2px}
+.analytics-inspected-label{display:block;font-size:.75rem;font-weight:600;color:var(--text);margin-top:2px}
+
+/* Native select values can ellipsize at narrow widths. Preserve the full
+   selected measure as wrapped text even before a numeric plot is available. */
+.analytics-selected-measure{display:none}
+@media(max-width:600px){
+ .analytics-selected-measure{display:block;margin:0;overflow-wrap:break-word}
+}

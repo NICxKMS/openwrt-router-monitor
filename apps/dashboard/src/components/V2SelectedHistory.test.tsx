@@ -29,7 +29,7 @@ it('only selects up to two valid reported identities',()=>{
  expect(screen.getByRole('button',{name:'Open selected history'})).toHaveProperty('disabled',true);
  fireEvent.click(screen.getByLabelText('dnsmasq'));fireEvent.click(screen.getByLabelText('network'));
  expect(screen.getByLabelText('firewall')).toHaveProperty('disabled',true);
- fireEvent.click(screen.getByRole('button',{name:'Open selected history'}));
+ fireEvent.click(screen.getByRole('button',{name:/Inspect selected history|Compare selected history/}));
  expect(open).toHaveBeenCalledExactlyOnceWith(selection);
  expect(rpc).not.toHaveBeenCalled();
 });
@@ -43,7 +43,7 @@ it('reads only on request, retains partial memory separately, and sends exact cu
  expect(screen.getByText('Charged memory: 0 B')).toBeTruthy();
  expect(screen.getByText('Charged memory: 123 B')).toBeTruthy();
  fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:'memory'}});
- expect(screen.getByText(/1 measured points/)).toBeTruthy();
+ expect(screen.getByText(/1 measured point ·/)).toBeTruthy();
  expect(rpc).toHaveBeenCalledTimes(1);
  fireEvent.click(screen.getByRole('button',{name:'Next comparison page'}));
  await screen.findByText('Retention or producer generation changed. Read the first page again.');
@@ -73,7 +73,9 @@ it('displays exact cumulative queue bytes, distinct applied/capacity and measure
  rpc.mockReturnValue(reply(queueResponse));
  render(<V2SelectedHistory device="fixture-device" selection={qselection} onBack={()=>{}}/>);dates();
  fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
- await screen.findByText('Cumulative bytes: 18446744073709551615 (exact)');
+ const exact=await screen.findByText('18446744073709551615',{exact:true});
+ expect(exact.className).toContain('analytics-exact-token');
+ expect(exact.parentElement?.textContent).toBe('Cumulative bytes: 18446744073709551615 (exact)');
  expect(screen.getByText('Applied bandwidth: 1000000 bit/s · limited')).toBeTruthy();
  expect(screen.getByText('Capacity estimate: 2000000 bit/s')).toBeTruthy();
  fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:'average'}});
@@ -120,19 +122,82 @@ if(fixtureDir)it('renders actual retained 120/240-row native-shaped local PG pag
    const view=render(<SelectedHistoryRecords page={parsed}/>);
    const table=screen.getByRole('table',{name:'Selected retained observations in this page'});
    expect(within(table).getAllByRole('row')).toHaveLength(121);
-   if(parsed.stream==='sqm')expect(within(table).getAllByText(/Cumulative bytes: 9007199254740993 \(exact\)/).length).toBeGreaterThan(0);
+   if(parsed.stream==='sqm')expect(within(table).getAllByText('9007199254740993',{exact:true,selector:'.analytics-exact-token'}).length).toBeGreaterThan(0);
    else expect(within(table).getAllByText(/Partial measured subset/).length).toBeGreaterThan(0);
    view.unmount();
   }
  }
 });
 
-it('labels observations within one minute with seconds on the selected-history axis',async()=>{
+it('uses requested-window ticks and retains exact observation seconds in a sparse selected-history page',async()=>{
  const times=['2026-12-02T10:00:00Z','2026-12-02T10:00:10Z','2026-12-02T10:00:20Z'];
  rpc.mockReturnValue(reply({...queueResponse,has_more:false,cursor:{at:times[2],producer:row.producer_key,seq:3},rows:times.map((effective_at,i)=>({...row,effective_at,seq:i+1,selected:[queueValue]}))}));
  render(<V2SelectedHistory device="fixture-device" selection={qselection} onBack={()=>{}}/>);dates();
  fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
  const chart=await screen.findByRole('img',{name:'Reported applied bandwidth scatter chart'});
- const labels=[...chart.querySelectorAll('text')].map(t=>t.textContent??'').filter(t=>/\d{2}:\d{2}:\d{2}/.test(t));
+ const labels=[...chart.querySelectorAll('text')].map(t=>t.textContent??'').filter(t=>/\d{2}:\d{2}/.test(t));
  expect(labels).toHaveLength(3);expect(new Set(labels).size).toBe(3);
+ expect(labels[0]).toContain('14:30');expect(labels.at(-1)).toContain('16:30');
+ expect([...chart.querySelectorAll('title')].some(t=>t.textContent?.includes('15:30:10'))).toBe(true);
+});
+
+it('preserves the comparison metric on compatible pages and uses requested time coordinates',async()=>{
+ const early='2026-12-02T09:15:00Z',late='2026-12-02T10:30:00Z';
+ const first={...queueResponse,cursor:{at:early,producer:row.producer_key,seq:1},rows:[{...queueResponse.rows[0],effective_at:early}]};
+ const second={...queueResponse,has_more:false,cursor:{at:late,producer:row.producer_key,seq:2},rows:[{...queueResponse.rows[0],effective_at:late,seq:2}]};
+ rpc.mockReturnValueOnce(reply(first)).mockReturnValueOnce(reply(second));
+ render(<V2SelectedHistory device="fixture-device" selection={qselection} onBack={()=>{}}/>);dates();
+ fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
+ await screen.findByRole('img',{name:'Reported applied bandwidth scatter chart'});
+ fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:'capacity'}});
+ const firstChart=screen.getByRole('img',{name:'Separate capacity estimate scatter chart'});
+ const x=Number(firstChart.querySelector('circle')?.getAttribute('cx'));
+ const lines=firstChart.querySelectorAll('line');
+ const left=Number(lines[0].getAttribute('x1')),right=Number(lines[0].getAttribute('x2'));
+ expect((x-left)/(right-left)).toBeCloseTo(.125);
+ fireEvent.click(screen.getByRole('button',{name:'Next comparison page'}));
+ await screen.findByText(/End of retained rows/);
+ expect((screen.getByLabelText('Comparison metric') as HTMLSelectElement).value).toBe('capacity');
+ expect(screen.getByRole('img',{name:'Separate capacity estimate scatter chart'})).toBeTruthy();
+ expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it('inspects each coincident series without additional reads or displacement',async()=>{
+ rpc.mockReturnValue(reply(response));
+ render(<V2SelectedHistory device="fixture-device" selection={selection} onBack={()=>{}}/>);dates();
+ fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
+ const panel=await screen.findByRole('region',{name:'Selected comparison observation'});
+ expect(panel.textContent).toContain('network: 0 %');
+ const plot=screen.getByRole('img',{name:'CPU share of total capacity scatter chart'});
+ const group=plot.querySelector('[data-observation-group="2"]')!;
+ expect(group).toBeTruthy();
+ fireEvent.click(within(panel).getByRole('button',{name:'Previous observation'}));
+ expect(panel.textContent).toContain('dnsmasq: 0 %');
+ fireEvent.click(group);
+ expect(panel.textContent).toContain('network: 0 %');
+ expect(panel.textContent).toContain('Producer 9007199254740993 · record 1');
+ expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+
+it('keeps missing selected measurements unitless and measured zero explicit',()=>{
+ const servicePage=selectedHistorySchema.parse({...response,rows:[{...row,detail_source_uptime_s:null,selected:[{...zero,cpu_pct:null,core_equivalent_pct:null,window_s:null,memory_bytes:null,memory_state:'unavailable',memory_instances:0},zero]}]});
+ if(servicePage.reset_required)throw Error('unexpected reset');
+ const view=render(<SelectedHistoryRecords page={servicePage}/>);
+ const table=screen.getByRole('table',{name:'Selected retained observations in this page'});
+ expect(within(table).getByText('Source uptime Not reported · observation uptime 20 s')).toBeTruthy();
+ expect(within(table).getByText('CPU share: Not reported')).toBeTruthy();
+ expect(within(table).getByText('Core-equivalent: Not reported · window Not reported')).toBeTruthy();
+ expect(within(table).getByText('Charged memory: Not reported')).toBeTruthy();
+ expect(within(table).getByText('CPU share: 0 %')).toBeTruthy();
+ expect(within(table).getByText('Charged memory: 0 B')).toBeTruthy();
+ view.unmount();
+ const queuePage=selectedHistorySchema.parse({...queueResponse,rows:[{...row,selected:[{...queueValue,bandwidth_bps:null,rate_mode:'unknown',capacity_estimate_bps:null,max_tin_avg_delay_ms:0,max_tin_peak_delay_ms:null}]}]});
+ if(queuePage.reset_required)throw Error('unexpected reset');
+ render(<SelectedHistoryRecords page={queuePage}/>);
+ expect(screen.getByText('18446744073709551615',{exact:true}).parentElement?.textContent).toBe('Cumulative bytes: 18446744073709551615 (exact)');
+ expect(screen.getByText('Applied bandwidth: Not reported · unknown')).toBeTruthy();
+ expect(screen.getByText('Capacity estimate: Not reported')).toBeTruthy();
+ expect(screen.getByText('Tin delay average / peak: 0 ms / Not reported')).toBeTruthy();
+ expect(rpc).not.toHaveBeenCalled();
 });

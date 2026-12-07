@@ -51,15 +51,16 @@ export default function V2DeviceErase({id,name,onRemoved,onLock,disabled}:{id:st
   finally{setBusy(false);}
  }
  function cancel(){restore.current=true;setIntent(null);setConfirm('');setError('');setUncertain(false);onLock(false);}
- return <section className="stack" aria-label="Delete router and retained history">
-  <h3>Delete router and retained history</h3>
-  <p className="small muted">Unlike revocation, this permanently deletes the selected V2 device, its credential and retained database history, including exact billing records. Export anything you need first. It does not delete other routers or separately preserved V1 archives.</p>
-  {!intent&&<button ref={opener} type="button" className="button destructive" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing deletion…':'Review router deletion'}</button>}
-  {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm router deletion" className="notice warn">
-   <p>Delete <strong>{name}</strong> (<code>{id}</code>)? This cannot be undone. Stop the router agent first; linked devices remain separate. If its successor is deleted, an already retired predecessor remains retired.</p>
-   <p className="small">Confirmation expires {when(intent.expires_at)}.</p>
+ return <section className="stack ui04-danger-operation" aria-label="Delete router and retained history">
+  <h3>Delete router and retained history</h3><dl className="ui04-delete-scope"><dt className="ui04-removes">Removes</dt><dd>Selected router, its credential, history and exact billing records</dd><dt>Keeps</dt><dd>Other routers and separately preserved V1 archives</dd></dl>
+  <p className="small muted">Irreversible, unlike revoking access. Export anything you need and stop the router agent first.</p>
+  {!intent&&<button ref={opener} type="button" className="button" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing deletion…':'Review router deletion'}</button>}
+  {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm router deletion" className="notice warn ui04-confirmation">
+   <p>Delete <strong>{name}</strong>? This cannot be undone. Stop the router agent first; linked devices remain separate. If its successor is deleted, an already retired predecessor remains retired.</p>
+   <div className="ui04-confirmation-target"><span className="small">Selected device ID</span><code>{id}</code></div><p className="small ui04-expiration">Confirmation expires <time dateTime={intent.expires_at}>{when(intent.expires_at)}</time>.</p>
    <form className="stack" onSubmit={e=>{e.preventDefault();void erase();}}>
     <label>Type the full device ID to confirm <Input value={confirm} maxLength={36} autoComplete="off" spellCheck={false} disabled={busy||uncertain} onChange={e=>setConfirm(e.target.value)}/></label>
+    {!uncertain&&<p className="small" role="status">{busy?'Working…':confirm===id?'The entered device ID matches. Review the scope before confirming.':'Enter the full selected device ID exactly to enable confirmation.'}</p>}
     <Button type="submit" variant="destructive" disabled={busy||uncertain||confirm!==id}>Permanently delete selected router</Button>
    </form>
    {uncertain&&<><p role="status">Deletion is not confirmed. Check the current owner inventory before retrying or preparing another confirmation.</p><Button disabled={busy} onClick={()=>void reconcile()}>Check current router inventory</Button></>}

@@ -1,0 +1,148 @@
+// @vitest-environment jsdom
+import {afterEach,expect,it,vi} from 'vitest';
+import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import {Credentials,type LeaveState,type RegisterLeaveCheck} from './V2Management';
+
+const {ownerApi}=vi.hoisted(()=>({ownerApi:vi.fn()}));
+vi.mock('../lib/client',()=>({ownerApi,db:null}));
+vi.mock('./EnvironmentGuidance',()=>({
+ EnvironmentGuidance:()=>null,
+ useEnvironmentVerification:()=>({credentialsBlocked:false}),
+}));
+vi.mock('./V2ClientNames',()=>({default:()=>null,V2RouterName:()=>null}));
+
+const id='10000000-0000-4000-8000-000000000001';
+function mount(device=id){
+ let check:(()=>LeaveState|null)|undefined;
+ const registrations:(LeaveState|null)[]=[];
+ const registerLeaveCheck:RegisterLeaveCheck=fn=>{check=fn;registrations.push(fn());return()=>{if(check===fn)check=undefined;};};
+ const onLock=vi.fn(),onRefresh=vi.fn();
+ render(<Credentials id={device} deviceName="Fixture router" section="connection" registerLeaveCheck={registerLeaveCheck} onLock={onLock} onRefresh={onRefresh} onRemoved={vi.fn()} onRenamed={vi.fn()}/>);
+ return {check:()=>check?.(),registrations,onLock,onRefresh};
+}
+afterEach(()=>{cleanup();vi.resetAllMocks();vi.unstubAllGlobals();});
+
+it('separates recovery from new enrollment and restores focus without mutating credentials on cancel',()=>{
+ const {onLock}=mount();
+ const existing=screen.getByRole('region',{name:'Existing device access'});
+ const enrollment=screen.getByRole('region',{name:'New device enrollment'});
+ const trigger=within(existing).getByRole('button',{name:'Revoke device access'});
+ expect(within(enrollment).getByRole('button',{name:'Create V2 enrollment code'}).classList.contains('primary')).toBe(false);
+ fireEvent.click(trigger);
+ const confirm=within(existing).getByRole('region',{name:'Confirm revoke device credential'});
+ expect(document.activeElement).toBe(confirm);
+ expect(onLock).toHaveBeenLastCalledWith(true);
+ fireEvent.click(within(confirm).getByRole('button',{name:'Cancel'}));
+ expect(document.activeElement).toBe(trigger);
+ expect(onLock).toHaveBeenLastCalledWith(false);
+ expect(ownerApi).not.toHaveBeenCalled();
+});
+
+it('retains exact unconfirmed revoke revision and leave protection until a retry confirms',async()=>{
+ ownerApi.mockResolvedValueOnce({revision:'9007199254740993'})
+  .mockRejectedValueOnce(new Error('Could not confirm completion. The connection was interrupted; refresh to check the result before trying again.'))
+  .mockResolvedValueOnce({ok:true,revision:'9007199254740994'});
+ const {check,onLock,onRefresh}=mount();
+ fireEvent.click(screen.getByRole('button',{name:'Revoke device access'}));
+ fireEvent.click(screen.getByRole('button',{name:'Confirm revoke'}));
+ const retry=await screen.findByRole('button',{name:'Retry credential change'});
+ await waitFor(()=>expect((retry as HTMLButtonElement).disabled).toBe(false));
+ const retryPanel=screen.getByRole('region',{name:'Credential change status'});
+ expect(within(retryPanel).getByRole('alert').textContent).toContain('The connection was interrupted. Check your connection before retrying here.');
+ expect(within(retryPanel).getByRole('alert').textContent).not.toMatch(/refresh/i);
+ expect(retryPanel.textContent).toContain('unconfirmed revocation attempt');
+ expect(retryPanel.textContent).not.toContain('in-memory replacement');
+ expect(check()).toMatchObject({inFlight:false});
+ expect(onLock).toHaveBeenLastCalledWith(true);
+ expect(ownerApi.mock.calls[1]).toEqual(['/api/v2/devices/'+id+'/revoke',{expected_revision:'9007199254740993'}]);
+ fireEvent.click(retry);
+ await waitFor(()=>expect(onRefresh).toHaveBeenCalledTimes(1));
+ expect(ownerApi.mock.calls[2]).toEqual(ownerApi.mock.calls[1]);
+ expect(ownerApi).toHaveBeenCalledTimes(3);
+ expect(check()).toBeNull();
+ expect(onLock).toHaveBeenLastCalledWith(false);
+});
+
+it('uses enrollment as primary only for an unbound first router and holds its in-memory code until hidden',async()=>{
+ ownerApi.mockResolvedValueOnce({token:'fixture-only-code',expires_at:'2026-12-05T14:00:00Z'});
+ const {check,onLock}=mount('');
+ expect(screen.queryByRole('region',{name:'Existing device access'})).toBeNull();
+ const name=screen.getByLabelText('New router name');
+ const create=screen.getByRole('button',{name:'Create V2 enrollment code'});
+ expect(create.classList.contains('primary')).toBe(true);
+ fireEvent.change(name,{target:{value:'New fixture router'}});
+ fireEvent.click(create);
+ const secret=await screen.findByLabelText('Enrollment code');
+ expect((secret as HTMLTextAreaElement).value).toBe('fixture-only-code');
+ expect(document.activeElement).toBe(secret);
+ expect(check()).toMatchObject({inFlight:false});
+ expect(onLock).toHaveBeenLastCalledWith(true);
+ fireEvent.click(screen.getByRole('button',{name:'Clear displayed credential'}));
+ expect(screen.queryByLabelText('Enrollment code')).toBeNull();
+ expect(document.activeElement).toBe(name);
+ expect(check()).toBeNull();
+});
+
+it('locates an enrollment failure next to the enrollment form',async()=>{
+ ownerApi.mockRejectedValueOnce(new Error('Fixture enrollment unavailable'));
+ mount();
+ const region=screen.getByRole('region',{name:'New device enrollment'});
+ fireEvent.change(within(region).getByLabelText('New router name'),{target:{value:'Fixture new router'}});
+ fireEvent.click(within(region).getByRole('button',{name:'Create V2 enrollment code'}));
+ expect((await within(region).findByRole('alert')).textContent).toContain('Fixture enrollment unavailable');
+ expect(screen.queryByLabelText('Enrollment code')).toBeNull();
+});
+
+it('reports clipboard failure beside the revealed enrollment code without claiming success',async()=>{
+ ownerApi.mockResolvedValueOnce({token:'fixture-only-code'});
+ const original=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+ const writeText=vi.fn().mockRejectedValueOnce(new Error('Clipboard write failed')).mockResolvedValueOnce(undefined);
+ Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+ try{
+  mount('');
+  fireEvent.change(screen.getByLabelText('New router name'),{target:{value:'Fixture'}});
+  fireEvent.click(screen.getByRole('button',{name:'Create V2 enrollment code'}));
+  const field=await screen.findByLabelText('Enrollment code');
+  const reveal=field.closest('.ui04-secret') as HTMLElement;
+  fireEvent.click(within(reveal).getByRole('button',{name:'Copy'}));
+  expect((await within(reveal).findByRole('alert')).textContent).toContain('Copy was blocked');
+  expect(within(reveal).queryByText('Credential copied.')).toBeNull();
+  fireEvent.click(within(reveal).getByRole('button',{name:'Copy'}));
+  await within(reveal).findByText('Credential copied.');
+  expect(within(reveal).queryByRole('alert')).toBeNull();
+  expect(writeText).toHaveBeenCalledWith('fixture-only-code');
+ }finally{
+  if(original)Object.defineProperty(navigator,'clipboard',original);
+  else Reflect.deleteProperty(navigator,'clipboard');
+ }
+});
+
+it('notifies the workspace when an enrollment request settles without a pending credential',async()=>{
+ let reject!:(error:Error)=>void;
+ ownerApi.mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
+ const {check,registrations}=mount('');
+ fireEvent.change(screen.getByLabelText('New router name'),{target:{value:'Fixture'}});
+ fireEvent.click(screen.getByRole('button',{name:'Create V2 enrollment code'}));
+ expect(check()).toMatchObject({inFlight:true});
+ expect(registrations.at(-1)).toMatchObject({inFlight:true});
+ await act(async()=>reject(new Error('Fixture enrollment unavailable')));
+ expect(check()).toBeNull();
+ expect(registrations.at(-1)).toBeNull();
+});
+
+it('notifies the workspace when successor creation settles before a revision is obtained',async()=>{
+ let reject!:(error:Error)=>void;
+ ownerApi.mockResolvedValueOnce({daily_used:1,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,storage_status:'available',next_day_at:'2026-12-06T00:00:00Z'})
+  .mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
+ const {check,registrations}=mount();
+ fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));
+ fireEvent.click(await screen.findByRole('button',{name:'Retire exhausted device and create successor'}));
+ fireEvent.click(screen.getByRole('button',{name:'Confirm permanent retirement'}));
+ expect(check()).toMatchObject({inFlight:true});
+ expect(registrations.at(-1)).toMatchObject({inFlight:true});
+ await act(async()=>reject(new Error('Fixture revision unavailable')));
+ expect(check()).toMatchObject({inFlight:false});
+ expect(registrations.at(-1)).toMatchObject({inFlight:false});
+ fireEvent.click(screen.getByRole('button',{name:'Cancel'}));
+ expect(check()).toBeNull();
+});

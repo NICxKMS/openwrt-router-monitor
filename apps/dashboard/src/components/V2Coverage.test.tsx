@@ -30,3 +30,26 @@ it('distinguishes counted closed slots from unknown restart tails and lost healt
  expect(screen.getByText(/unobserved remainder of a prior session/)).toBeTruthy();
  expect(screen.getByText(/including health or failure reports/)).toBeTruthy();
 });
+
+it('keeps aggregate counters and per-stream omissions independent and preserves saturation',()=>{
+ const {rerender}=render(<V2Coverage detail={{...detail,coverage:{version:1,streams:{}},local_loss_count:0,skipped_slots:0,server_rejected_count:0,reader_dropped_occurrences:5}}/>);
+ expect(screen.getByText(/No nonzero per-stream loss counters/)).toBeTruthy();
+ expect(screen.getByText('5')).toBeTruthy();
+ rerender(<V2Coverage detail={{...detail,coverage:{version:1,streams:{traffic:[0,0,0,0,0,0],unknown:[999999999,1,0,0,2,3]}},local_loss_count:4,skipped_slots:999999999,server_rejected_count:2}}/>);
+ const table=screen.getByRole('table');
+ expect(within(table).getAllByRole('row')).toHaveLength(2);
+ const row=screen.getByRole('row',{name:/Unattributed/});
+ expect(within(row).getAllByRole('cell').map(x=>x.textContent)).toEqual([(999999999).toLocaleString(),'1','0','0','2','3']);
+ expect(screen.getByText(/counters saturate at 999,999,999/)).toBeTruthy();
+});
+
+it('shows the captured queue count and age without equating them with spool allocation or live delivery',()=>{
+ const {rerender}=render(<V2Coverage detail={{...detail,queue_record_count:3,queue_oldest_age_ms:1234}}/>);
+ expect(screen.getByText(/3 queued records \(including pinned\).*1\.234 s/)).toBeTruthy();
+ expect(screen.getByText(/spool allocation 16 KiB/)).toBeTruthy();
+ rerender(<V2Coverage detail={{...detail,queue_record_count:0,queue_oldest_age_ms:null}}/>);
+ expect(screen.getByText(/0 queued records.*Oldest queued age unknown/)).toBeTruthy();
+ rerender(<V2Coverage detail={detail}/>);
+ expect(screen.getByText(/Pending record count unknown.*Oldest queued age unknown/)).toBeTruthy();
+ expect(screen.getByText(/Current backlog and delivery state cannot be inferred/)).toBeTruthy();
+});

@@ -14,11 +14,16 @@ afterEach(()=>{cleanup();vi.resetAllMocks();});
 it('loads only request metadata initially and fetches result on demand',async()=>{
  vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[completed]}:{result:{kind:'system',request_id:id,snapshot:{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:42}}});
  render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
- const view=await screen.findByRole('button',{name:'View result'});
+ const view=await screen.findByRole('button',{name:'Inspect retained result'});
  expect(vi.mocked(ownerApi).mock.calls.every(c=>c[0]===path)).toBe(true);
  fireEvent.click(view);
- await screen.findByText(/"hardware_uptime_s": 42/);
+ const summary=await screen.findByText('Raw retained detail',{exact:true});
+ expect(screen.queryByText(/"hardware_uptime_s": 42/)).toBeNull();
  expect(vi.mocked(ownerApi).mock.calls.some(c=>c[0]===path+'/'+id)).toBe(true);
+ const beforeDisclosure=vi.mocked(ownerApi).mock.calls.length;
+ fireEvent.click(summary);
+ await screen.findByText(/"hardware_uptime_s": 42/);
+ expect(vi.mocked(ownerApi).mock.calls).toHaveLength(beforeDisclosure);
 });
 it('retries the same request identity after an ambiguous failure',async()=>{
  const sent:unknown[]=[];
@@ -43,12 +48,12 @@ it('opens installed inventory only on explicit result read and exports the whole
  const snapshot={status:'observed_partial',started_uptime_s:10,finished_uptime_s:11,rows:[{name:'apk-tools',version:'3.0.1-r1'},{name:'busybox',version:'1:1.37.0-r2'}],total_rows:3};
  vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[{...completed,kind:'packages'}]}:{result:{kind:'packages',request_id:id,snapshot}});
  render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
- const view=await screen.findByRole('button',{name:'View result'});
+ const view=await screen.findByRole('button',{name:'Inspect retained result'});
  expect(vi.mocked(ownerApi).mock.calls.every(c=>c[0]===path)).toBe(true);
  fireEvent.click(view);
  await screen.findByText('2 reported of 3 installed packages.');
  const reads=vi.mocked(ownerApi).mock.calls.length;
- fireEvent.change(screen.getByLabelText('Search installed packages'),{target:{value:'busybox'}});
+ fireEvent.change(screen.getByLabelText('Search reported names or versions'),{target:{value:'busybox'}});
  expect(screen.queryByText('apk-tools')).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'Export selected snapshot JSON'}));
  expect(vi.mocked(ownerApi).mock.calls).toHaveLength(reads);
@@ -57,7 +62,7 @@ it('opens installed inventory only on explicit result read and exports the whole
 it('rejects a malformed package snapshot rather than treating it as a complete inventory',async()=>{
  vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[{...completed,kind:'packages'}]}:{result:{kind:'packages',request_id:id,snapshot:{status:'observed',started_uptime_s:10,finished_uptime_s:11,rows:[{name:'apk-tools',version:'3.0.1-r1'}],total_rows:2}}});
  render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
- fireEvent.click(await screen.findByRole('button',{name:'View result'}));
+ fireEvent.click(await screen.findByRole('button',{name:'Inspect retained result'}));
  await screen.findByText(/Invalid diagnostic snapshot/);
  expect(screen.queryByRole('region',{name:'Installed-package inventory'})).toBeNull();
  expect(screen.queryByRole('button',{name:'Export selected snapshot JSON'})).toBeNull();
@@ -92,4 +97,20 @@ it('does not treat a different returned job identity as confirmation',async()=>{
  fireEvent.click(submit);
  await screen.findByText(/Request identity was not confirmed/);
  expect(screen.getByRole('button',{name:'Retry same request'})).toBeTruthy();
+});
+
+it('groups exact counter rows by the validated source tuple without merging their values',async()=>{
+ const snapshot={started_uptime_s:10,finished_uptime_s:11,sources:{
+  rx_ring_stats:{status:'observed_partial',total_rows:2,rows:[{scope:'rxfill',index:0,counters:{alloc_failed:'18446744073709551615',page_alloc_failed:'0'}},{scope:'rxfill',index:1,counters:{alloc_failed:'2'}}]},
+  tx_ring_stats:{status:'unavailable',rows:[]},err_stats:{status:'unavailable',rows:[]}
+ }};
+ vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[{...completed,kind:'edma'}]}:{result:{kind:'edma',request_id:id,snapshot}});
+ const {container}=render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'Inspect retained result'}));
+ const table=await screen.findByRole('table',{name:'rx_ring_stats reported counters'});
+ expect(table.querySelectorAll('tbody')).toHaveLength(2);
+ expect(table.querySelectorAll('tbody tr')).toHaveLength(3);
+ expect(table.textContent).toContain('18446744073709551615');
+ expect(table.querySelector('tbody')?.textContent).toContain('0');
+ expect(container.querySelectorAll('.ui04-counter-group')).toHaveLength(2);
 });

@@ -1,5 +1,5 @@
 import {useDisplayTime} from '../lib/v2-timezone';
-import {useState} from 'react';
+import {useLayoutEffect,useRef,useState} from 'react';
 import {ownerApi} from '../lib/client';
 import {useV2Query} from '../lib/query';
 import {useAction} from './Actions';
@@ -28,6 +28,9 @@ export default function V2NotificationSettings({id}:{id:string}){
   const [revision,setRevision]=useState(0);
   const action=useAction("v2-notifications:"+id),busy=action.pending;
   const [confirmDisable,setConfirmDisable]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
+  const [reviewClosed,setReviewClosed]=useState(false);
+  const confirmPanel=useRef<HTMLElement>(null),disableButton=useRef<HTMLButtonElement>(null),restoreFocus=useRef(false);
+  useLayoutEffect(()=>{if(confirmDisable)confirmPanel.current?.focus();else if(restoreFocus.current){restoreFocus.current=false;disableButton.current?.focus();}},[confirmDisable]);
   const path='/api/v2/devices/'+id+'/notifications';
   // Explicitly mounted by Alerts disclosure. No polling or cross-device
   // cached state; visibility-aware read and explicit refresh.
@@ -50,14 +53,20 @@ export default function V2NotificationSettings({id}:{id:string}){
     else setError('Change was not confirmed. Check the refreshed state before retrying.');
     refresh();
   }
-  return <section className="stack" aria-label="Notification delivery settings">
-    <Button disabled={busy||q.loading||q.refreshing} onClick={refresh}>Refresh notification status</Button>
-    {notice&&<p role="status">{notice}</p>}
-    {error&&<p role="alert" className="notice danger">{error} {action.state?.status==='error'?action.state.message:''}</p>}
+  return <section className="stack ui04-notification-panel" aria-label="Notification delivery settings">
+    <div className="ui04-action-row">
+      <Button variant="ghost" disabled={busy||q.loading||q.refreshing} onClick={()=>{setReviewClosed(confirmDisable);refresh();}}>Refresh notification status</Button>
+      {q.loading||q.refreshing?<span className="small muted" role="status">Reading queue status…</span>:status&&<span className="small muted">Status as of {when(status.observed_at)}</span>}
+    </div>
+    {reviewClosed&&<p className="small muted">The previous opt-out review was closed for the new status read. Review again before confirming.</p>}
+    {notice&&<p role="status"><strong>Last preference change:</strong> {notice}</p>}
+    {error&&<p role="alert" className="notice danger"><strong>Last preference change:</strong> {error} {action.state?.status==='error'?action.state.message:''}</p>}
     <QueryState {...q}>{status&&<>
-      <p><strong>{status.enabled?'Notification queue enabled':'Notification queue disabled'}</strong></p>
+      <p className="ui04-notification-state" data-enabled={status.enabled}><strong>{status.enabled?'Notification queue enabled':'Notification queue disabled'}</strong></p>
+      <p className="small muted">Queue preference is independent of alert detection and message delivery.</p>
       <p>{status.delivery_available?'Delivery transport available for this owner.':'Delivery unavailable: no V2 delivery transport is available for this device. Opt-in only queues eligible transitions; no messages will be sent.'}</p>
       {status.revoked&&<p>Router credential is revoked. An active credential is required before enabling the queue.</p>}
+      <h4>Retained delivery evidence</h4>
       <dl className="product-notification-grid">
         <dt>Retained transitions</dt><dd>{status.retained} / {status.retained_limit}</dd>
         <dt>Pending or retrying</dt><dd>{status.pending}</dd>
@@ -66,10 +75,10 @@ export default function V2NotificationSettings({id}:{id:string}){
         <dt>Failed or unconfirmed</dt><dd>{status.failed_or_unconfirmed}</dd>
         <dt>Suppressed since opt-in</dt><dd>{status.suppressed_count}</dd>
       </dl>
-      <p className="small muted">Status as of {when(status.observed_at)}. Provider acceptance is not a read receipt. An unconfirmed attempt may have reached the provider; retries may duplicate or arrive out of order. Counts cover retained transitions, not lifetime delivery.</p>
-      {!status.enabled?<Button disabled={unavailable||status.revoked} onClick={()=>void save(true)}>Enable notification queue</Button>:<>
-        <Button disabled={unavailable||confirmDisable} onClick={()=>setConfirmDisable(true)}>Disable notification queue</Button>
-        {confirmDisable&&<section className="notice warn" aria-label="Confirm notification opt-out"><p>Turning off the queue discards its retained delivery state and suppression count. It cannot recall a message already in flight. Alert rules and detection are unchanged.</p><Button variant="destructive" disabled={unavailable} onClick={()=>void save(false)}>Confirm disable notifications</Button><Button disabled={busy} onClick={()=>setConfirmDisable(false)}>Cancel</Button></section>}
+      <p className="small muted">Provider acceptance is not a read receipt. An unconfirmed attempt may have reached the provider; retries may duplicate or arrive out of order. Counts cover retained transitions, not lifetime delivery.</p>
+      {!status.enabled?<Button variant="default" disabled={unavailable||status.revoked} onClick={()=>void save(true)}>Enable notification queue</Button>:<>
+        <Button disabled={unavailable||confirmDisable} onClick={e=>{disableButton.current=e.currentTarget;setReviewClosed(false);setConfirmDisable(true);}}>Disable notification queue</Button>
+        {confirmDisable&&<section ref={confirmPanel} tabIndex={-1} className="notice warn ui04-confirmation" aria-label="Confirm notification opt-out"><p>Turning off the queue discards its retained delivery state and suppression count. It cannot recall a message already in flight. Alert rules and detection are unchanged.</p><Button variant="destructive" disabled={unavailable} onClick={()=>void save(false)}>Confirm disable delivery queue</Button><Button disabled={busy} onClick={()=>{restoreFocus.current=true;setConfirmDisable(false);}}>Cancel</Button></section>}
       </>}
     </>}</QueryState>
   </section>;

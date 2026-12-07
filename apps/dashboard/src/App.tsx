@@ -1,22 +1,37 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { ArrowUpRight, ShieldCheck, Eye, EyeOff } from 'lucide-react';
+import { ArrowRight, ShieldCheck, Eye, EyeOff, LoaderCircle } from 'lucide-react';
 import { configured, db } from './lib/client';
-import { Card, Input, Notice } from './components/ui/primitives';
-import { ActionForm, ActionProvider, ActionSubmit } from './components/Actions';
+import { Input, Notice } from './components/ui/primitives';
+import { ActionFeedback, ActionForm, ActionProvider, ActionSubmit } from './components/Actions';
 import { assertResult, withTimeout } from './lib/async';
 import { Brand } from './components/Brand';
 import { PageBoundary } from './components/PageBoundary';
+import { applyTheme, readTheme } from './lib/v2-preferences';
+import './ui04-interactions.css';
 
 // Load the native workspace only after authentication.
 const AuthenticatedWorkspace = lazy(() => import('./V2Workspace'));
 
 export default function App() {
-  return (
-    <ActionProvider>
-      <SessionApp />
-    </ActionProvider>
-  );
+  // Apply the same V2 browser preference before the first auth/loading paint.
+  // The mounted workspace owns later changes to the preference.
+  useLayoutEffect(() => {
+    applyTheme(readTheme());
+  }, []);
+  return <SessionApp />;
+}
+
+function AuthFrame({children}:{children:React.ReactNode}) {
+  return <main className="auth-wrap ui04-auth"><div className="ui04-auth-inner">
+    <header className="ui04-auth-brand"><Brand /></header>
+    <div className="ui04-auth-content">{children}</div>
+    <footer className="ui04-auth-footer"><ShieldCheck size={16} aria-hidden="true"/> Private router workspace</footer>
+  </div></main>;
+}
+
+function AuthLoading({message}:{message:string}) {
+  return <AuthFrame><div className="ui04-auth-loading"><h1>Router workspace</h1><p role="status" className="ui04-auth-phase"><LoaderCircle size={18} className="pending-spin" aria-hidden="true"/>{message}</p></div></AuthFrame>;
 }
 
 function SessionApp() {
@@ -56,29 +71,21 @@ function SessionApp() {
 
   if (!configured) return <Setup />;
   if (loading) {
-    return (
-      <main className="auth-wrap">
-        <div role="status" className="loading">
-          Restoring session…
-        </div>
-      </main>
-    );
+    return <AuthLoading message="Checking your session…"/>;
   }
   if (!session) return <Login initialError={error} />;
   return (
-    <PageBoundary key={session.user.id} workspace><Suspense fallback={<main className="auth-wrap"><div role="status" className="loading">Loading your workspace…</div></main>}><AuthenticatedWorkspace session={session}/></Suspense></PageBoundary>
+    <ActionProvider key={session.user.id}><PageBoundary workspace><Suspense fallback={<AuthLoading message="Opening your workspace…"/>}><AuthenticatedWorkspace session={session}/></Suspense></PageBoundary></ActionProvider>
   );
 }
 
 function Setup() {
   return (
-    <main className="auth-wrap">
-      <Card className="auth-card">
-        <Brand />
-        <p className="eyebrow">Configuration required</p>
-        <h1>Connect your Supabase project.</h1>
-        <p className="muted">Configure the environment variables below before signing in. No demo metrics or simulated routers are bundled.</p>
-        <ol className="setup-list">
+    <AuthFrame>
+        <p className="eyebrow">Installation</p>
+        <h1>Workspace configuration required</h1>
+        <p className="muted">This dashboard is not configured for sign-in. Ask the installation administrator to complete setup.</p>
+        <details className="ui04-disclosure"><summary>Administrator setup details</summary><ol className="setup-list">
           <li>
             Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> using the browser-safe project key.
           </li>
@@ -87,34 +94,35 @@ function Setup() {
           </li>
           <li>Create your owner account in Supabase Auth, then rebuild the dashboard.</li>
         </ol>
-        <Notice>Only the publishable or anon key belongs in this dashboard. The service-role key remains in the Worker.</Notice>
-      </Card>
-    </main>
+        <Notice>Only the publishable or anon key belongs in this dashboard. The service-role key remains in the Worker.</Notice></details>
+    </AuthFrame>
   );
 }
 
 function Login({ initialError }: { initialError: string }) {
+  const fieldId = useId();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [attemptStarted, setAttemptStarted] = useState(false);
   const dismissLogin = useRef<(() => void) | null>(null);
   useEffect(() => () => dismissLogin.current?.(), []);
 
   return (
-    <main className="auth-wrap">
-      <Card className="auth-card">
-        <Brand />
+    <AuthFrame>
         <div className="auth-intro">
-          <h1>Sign in to your router workspace</h1>
-          <p className="muted">View live telemetry, system logs, and diagnostics from your OpenWrt devices.</p>
+          <h1>Sign in</h1>
+          <p className="muted">Use your administrator-provisioned account to open your router workspace.</p>
         </div>
         <ActionForm
           className="stack"
           actionKey="auth-login"
+          feedback="inline"
           onDismissRef={dismissLogin}
           pending="Signing in securely…"
-          success="Signed in. Your router workspace is ready."
+          success="Sign-in request confirmed."
           onSubmit={async () => {
+            setAttemptStarted(true);
             try {
               assertResult(await db!.auth.signInWithPassword({ email, password }));
             } finally {
@@ -123,34 +131,32 @@ function Login({ initialError }: { initialError: string }) {
             }
           }}
         >
-          <label>
-            Email address
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus />
-          </label>
-          <label>
-            Password
-            <span className="password-control"><Input
+          <div className="ui04-auth-field">
+            <label htmlFor={fieldId+'-email'}>Email address</label>
+            <Input id={fieldId+'-email'} type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required />
+          </div>
+          <div className="ui04-auth-field">
+            <label htmlFor={fieldId+'-password'}>Password</label>
+            <span className="password-control"><Input id={fieldId+'-password'}
               type={showPassword ? 'text' : 'password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
               required
               minLength={8}
-            /><button type="button" className="password-toggle" aria-label={showPassword?'Hide password':'Show password'} aria-pressed={showPassword} onClick={()=>setShowPassword(v=>!v)}>{showPassword?<EyeOff size={18}/>:<Eye size={18}/>}</button></span>
-          </label>
-          {initialError && (
+            /><button type="button" className="password-toggle" aria-label={showPassword?'Hide password':'Show password'} aria-pressed={showPassword} onClick={()=>setShowPassword(v=>!v)}>{showPassword?<EyeOff size={18} aria-hidden="true"/>:<Eye size={18} aria-hidden="true"/>}</button></span>
+          </div>
+          {initialError && !attemptStarted && (
             <p role="alert" className="notice danger">
-              {initialError}
+              The previous session check or sign-in could not be completed. Try signing in again.
             </p>
           )}
+          <ActionFeedback />
           <ActionSubmit variant="default" pendingLabel="Signing in…">
-            Sign in securely <ArrowUpRight size={16} />
+            Sign in securely <ArrowRight size={18} aria-hidden="true" />
           </ActionSubmit>
         </ActionForm>
-        <p className="small muted auth-foot">
-          <ShieldCheck size={15} /> Private access. Accounts are provisioned by your project administrator.
-        </p>
-      </Card>
-    </main>
+        <p className="small muted ui04-auth-help">Accounts are provisioned by your project administrator. Contact them if you need access.</p>
+    </AuthFrame>
   );
 }

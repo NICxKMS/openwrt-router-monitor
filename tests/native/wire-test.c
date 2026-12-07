@@ -88,6 +88,14 @@ int main(void){
     meta.seq++;assert(nv_wire_filesystems(&meta,&fs,out,sizeof out,&len));emit(out,len);
     fs.overlay.valid=false;meta.seq++;assert(nv_wire_filesystems(&meta,&fs,out,sizeof out,&len));emit(out,len);
     fs.tmp.valid=false;meta.seq++;assert(nv_wire_filesystems(&meta,&fs,out,sizeof out,&len));emit(out,len);
+    // Source-shaped malformed optional field, duplicate field and genuine
+    // zero must survive the actual parser-to-wire path distinctly.
+    const char partial_mem[]="MemTotal: 100 kB\nMemAvailable: 20 kB\nMemFree: 0 kB\nCached: 4 MB\nSlab: 8 kB\nSReclaimable: 1 kB\nSReclaimable: 2 kB\n";
+    assert(nv_memory_parse(partial_mem,sizeof partial_mem-1,&mem));meta.seq++;
+    assert(nv_wire_memory(&meta,&mem,out,sizeof out,&len));emit(out,len);
+    const char partial_total[]="MemTotal: 100 MB\nMemAvailable: 20 kB\nCached: 0 kB\n";
+    assert(nv_memory_parse(partial_total,sizeof partial_total-1,&mem));meta.seq++;
+    assert(nv_wire_memory(&meta,&mem,out,sizeof out,&len));emit(out,len);
     assert(!nv_wire_temperature(&meta,true,42,out,10,&len));
     return 0;
 }

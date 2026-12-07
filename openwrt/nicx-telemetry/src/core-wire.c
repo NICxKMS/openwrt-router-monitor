@@ -1155,7 +1155,7 @@ bool nv_wire_qdiscs(unsigned code,const struct nv_meta *m,const struct nv_qdiscs
        (q->status!=NV_QDISC_OBSERVED&&(q->count||q->tin_count||q->tin_total)))return false;
     for(unsigned i=0;i<q->count;i++)if(!qrow_ok(&q->row[i]))return false;
     for(unsigned i=0;i<q->tin_count;i++)if(!qrow_ok(&q->tin[i])||!q->tin[i].tin_count)return false;
-    const struct nv_qdisc_row *rows[NV_QDISC_MAX];
+    const struct nv_qdisc_row *rows[NV_QDISC_MAX]={0};
     unsigned count=code==8?q->count:q->tin_count;
     for(unsigned i=0;i<count;i++)rows[i]=code==8?&q->row[i]:&q->tin[i];
     enum wire_result result=qdisc_detail(code,m,q,rows,count,out,cap,len);

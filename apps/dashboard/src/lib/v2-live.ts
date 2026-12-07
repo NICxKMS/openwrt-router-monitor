@@ -18,7 +18,7 @@ export function observationState(o:Overview,stream:string){
 export function ageLabel(age:number|null){
  if(age===null)return 'Age unknown';
  const s=Math.floor(age/1000);
- return s<60?s+' s ago':s<3600?Math.floor(s/60)+' min ago':Math.floor(s/3600)+' h ago';
+ return (s<60?s+' s':s<3600?Math.floor(s/60)+' min':Math.floor(s/3600)+' h')+' before snapshot';
 }
 export function cadenceLabel(policy:AppliedCadence){
  if(!policy)return 'Applied cadence unknown';
@@ -70,4 +70,9 @@ export function currentSelective(o:Overview,stream:string){
 export function reportedQueue(o:Overview){
  const v=currentSelective(o,'agent_health');
  return {count:v?.queue_record_count??null,oldestMs:v?.queue_oldest_age_ms??null,allocatedKiB:v?.queue_allocated_kb??null,adaptive:v?.adaptive_active??null};
+}
+
+// The read model exposes effective_at, not necessarily a source capture time.
+export function observationTimeLabel(quality:number){
+ return quality===2?'Observation time (reported clock)':quality===1?'Estimated observation time':'Observation effective time (clock uncertain)';
 }

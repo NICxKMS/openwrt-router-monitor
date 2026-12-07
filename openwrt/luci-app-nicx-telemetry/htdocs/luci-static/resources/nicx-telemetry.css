@@ -1,122 +1,208 @@
-/* Local control center: inherit LuCI theme typography, foreground and surfaces. */
-.nicx-monitor { --nicx-line: color-mix(in srgb,currentColor 20%,transparent); --nicx-soft: color-mix(in srgb,currentColor 5%,transparent); }
-.nicx-monitor [hidden] { display:none!important; }
-.nicx-monitor .nicx-section { margin:0 0 1rem; padding:1rem; border:1px solid var(--nicx-line); border-radius:.65rem; min-width:0; }
-.nicx-monitor h2,.nicx-monitor h3 { margin-top:0; }
-.nicx-monitor .nicx-muted { font-size:.875rem; line-height:1.5; overflow-wrap:anywhere; }
-.nicx-monitor .nicx-nav { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.5rem; margin:1rem 0; }
-.nicx-monitor .nicx-nav button { min-height:2.75rem; white-space:normal; }
-.nicx-monitor .nicx-nav [aria-current=page] { box-shadow:inset 0 -3px currentColor; font-weight:700; background:var(--nicx-soft); }
-.nicx-monitor .nicx-health { border:1px solid var(--nicx-line); border-inline-start:.3rem solid currentColor; border-radius:.5rem; padding:1rem; background:var(--nicx-soft); }
-.nicx-monitor .nicx-health[data-state=good] { border-inline-start-color:#24965c; }
-.nicx-monitor .nicx-health[data-state=warn] { border-inline-start-color:#d28b22; }
-.nicx-monitor .nicx-health[data-state=bad] { border-inline-start-color:#d74a50; }
-.nicx-monitor .nicx-health p { margin:.4rem 0 0; overflow-wrap:anywhere; }
-.nicx-monitor .nicx-status-grid,.nicx-monitor .nicx-action-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.65rem; margin:.8rem 0; }
-.nicx-monitor .nicx-status-cell,.nicx-monitor .nicx-action { min-width:0; padding:.75rem; border:1px solid var(--nicx-line); border-radius:.45rem; }
-.nicx-monitor .nicx-status-cell dt { font-size:.85rem; line-height:1.4; }
-.nicx-monitor .nicx-status-cell dd { margin:.25rem 0 0; font-weight:600; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
-.nicx-monitor .nicx-action .cbi-button,.nicx-monitor .nicx-action-grid>.cbi-button { width:100%; min-height:2.75rem; white-space:normal; box-sizing:border-box; }
-.nicx-monitor .nicx-action-grid>a { display:flex; align-items:center; justify-content:center; text-align:center; }
-.nicx-monitor .nicx-action p { margin:.45rem 0 0; overflow-wrap:anywhere; }
-.nicx-monitor .nicx-action p:empty { display:none; }
-.nicx-monitor .nicx-queue { width:100%; height:.7rem; margin:.35rem 0; accent-color:currentColor; }
-.nicx-monitor .nicx-details { border-top:1px solid var(--nicx-line); margin-top:1rem; padding-top:.3rem; }
-.nicx-monitor .nicx-details summary { min-height:2.75rem; padding:.65rem 0; cursor:pointer; font-weight:600; box-sizing:border-box; }
-.nicx-monitor .nicx-request-id { white-space:normal; overflow-wrap:anywhere; user-select:all; }
-.nicx-monitor .nicx-setup { padding:.8rem; border:1px solid var(--nicx-line); border-radius:.45rem; line-height:1.6; }
-.nicx-monitor [data-state=error],.nicx-monitor [data-state=failed] { border-inline-start:3px solid #d74a50; padding-inline-start:.5rem; }
-.nicx-monitor :focus-visible { outline:2px solid currentColor; outline-offset:3px; }
-@media(max-width:600px) {
- .nicx-monitor .nicx-nav { grid-template-columns:repeat(2,minmax(0,1fr)); }
- .nicx-monitor .nicx-section { padding:.75rem; }
- .nicx-monitor .nicx-health { padding:.75rem; }
- .nicx-monitor .nicx-status-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.45rem; }
- .nicx-monitor .nicx-status-cell { padding:.6rem; }
- .nicx-monitor .nicx-status-cell dd { font-size:.95rem; }
+/* Native instrument console. Inherit the installed LuCI theme rather than
+ * introducing an independent palette, font, widget framework or skin.
+ * Status rails are supplementary: every state has a textual description. */
+.nicx-monitor {
+    --nicx-line: rgba(128,128,128,.4);
+    --nicx-soft: transparent;
+    --nicx-hover: rgba(128,128,128,.15);
+    --nicx-good: #16845b;
+    --nicx-warn: #b47716;
+    --nicx-bad: #c34c50;
+    --nicx-accent: currentColor;
+    --nicx-radius: 4px;
+    line-height: 1.5;
+    min-width: 0;
+}
+@supports (color: color-mix(in srgb, black, white)) {
+    .nicx-monitor {
+        --nicx-line: color-mix(in srgb, currentColor 23%, transparent);
+        --nicx-soft: color-mix(in srgb, currentColor 5%, transparent);
+        --nicx-hover: color-mix(in srgb, currentColor 9%, transparent);
+        --nicx-accent: color-mix(in srgb, currentColor 35%, #168b91);
+    }
+}
+.nicx-monitor *, .nicx-modal-fields * { box-sizing: border-box; }
+.nicx-monitor [hidden] { display: none !important; }
+.nicx-monitor :focus-visible, .nicx-modal-fields :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.nicx-monitor h2, .nicx-monitor h3, .nicx-monitor h4 { line-height: 1.3; overflow-wrap: anywhere; }
+.nicx-monitor h2 { font-size: 1.55rem; font-weight: 650; margin: 0 0 .3rem; }
+.nicx-monitor h3 { font-size: 1.13rem; font-weight: 650; margin: 0 0 .55rem; }
+.nicx-monitor h4 { font-size: 1rem; margin: 0 0 .4rem; }
+.nicx-monitor p { overflow-wrap: anywhere; }
+.nicx-monitor .nicx-muted { font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
+.nicx-monitor .nicx-header { padding: .35rem 0 .65rem; }
+.nicx-monitor .nicx-header p { margin: 0; }
+.nicx-monitor .nicx-nav { display: flex; flex-wrap: wrap; gap: .2rem; border-bottom: 1px solid var(--nicx-line); margin: 0 0 .75rem; }
+.nicx-monitor .nicx-nav button {
+    position: relative; flex: 0 1 auto; min-height: 44px; min-width: 0; border: 0; border-radius: 0;
+    background: transparent; color: inherit; box-shadow: none; padding: .6rem .75rem calc(.6rem + 3px);
+    font-weight: 550; white-space: normal; word-break: normal; overflow-wrap: break-word;
+}
+.nicx-monitor .nicx-nav button:hover { background: var(--nicx-hover); }
+.nicx-monitor .nicx-nav [aria-current=page] { background: var(--nicx-soft); box-shadow: none; font-weight: 700; }
+/* The host gives hovered/focused native buttons an important border color.
+ * A separate current-page marker cannot be confused with that host border. */
+.nicx-monitor .nicx-nav [aria-current=page]::after { content: ""; position: absolute; inset-inline: 0; bottom: 0; height: 3px; background: var(--nicx-accent); pointer-events: none; }
+.nicx-monitor .nicx-view, .nicx-monitor .nicx-section { min-width: 0; }
+.nicx-monitor .nicx-section { border: 0; border-radius: 0; padding: 0; margin: 0 0 1.5rem; }
+.nicx-monitor .nicx-section + .nicx-section { padding-top: 1.25rem; border-top: 1px solid var(--nicx-line); }
+.nicx-monitor .nicx-section-heading { margin: 1.25rem 0 .6rem; }
+.nicx-monitor .nicx-health { display: grid; gap: .4rem; padding: .65rem 0; border-bottom: 1px solid var(--nicx-line); }
+.nicx-monitor .nicx-priority-notice { display: grid; gap: .25rem; }
+.nicx-monitor .nicx-health[data-state=warn] .nicx-priority-notice,
+.nicx-monitor .nicx-health[data-state=bad] .nicx-priority-notice {
+    border-inline-start: 3px solid var(--nicx-warn); padding: .5rem .75rem; background: var(--nicx-soft);
+}
+.nicx-monitor .nicx-health[data-state=bad] .nicx-priority-notice { border-inline-start-color: var(--nicx-bad); }
+.nicx-monitor .nicx-health h3 { font-size: 1.1rem; margin: 0; }
+.nicx-monitor .nicx-health p { margin: 0; }
+.nicx-monitor .nicx-service-state { font-size: 1rem; font-weight: 650; }
+.nicx-monitor .nicx-status-actions { margin: .75rem 0 1.5rem; }
+.nicx-monitor .nicx-status-actions:empty { display: none; }
+.nicx-monitor .nicx-toolbar, .nicx-monitor .nicx-action-grid {
+    display: flex; flex-wrap: wrap; align-items: flex-start; gap: .5rem; margin: .75rem 0;
+}
+.nicx-monitor .nicx-toolbar > *, .nicx-monitor .nicx-action-grid > * { min-width: 0; }
+.nicx-monitor .nicx-toolbar .cbi-button, .nicx-monitor .nicx-action-grid .cbi-button,
+.nicx-monitor .nicx-action > .cbi-button, .nicx-monitor #nicx-uplink-mapping > .cbi-button,
+.nicx-monitor .nicx-schedule-preview > .cbi-button {
+    min-height: 44px; display: inline-flex; align-items: center; justify-content: center;
+    text-align: center; white-space: normal; word-break: normal; overflow-wrap: break-word; line-height: 1.35; max-width: 100%;
+}
+.nicx-monitor .nicx-action { min-width: 0; }
+.nicx-monitor .nicx-action p { margin: .45rem 0 0; }
+.nicx-monitor .nicx-action p:empty:not([role=status]) { display: none; }
+/* Keep the empty polite status node in the accessibility tree before its first update. */
+.nicx-monitor .nicx-action p[role=status]:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; padding: 0; }
+.nicx-monitor .nicx-dashboard-link { font-weight: 650; }
+.nicx-monitor .nicx-status-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    margin: .5rem 0; border-top: 1px solid var(--nicx-line); gap: 0;
+}
+.nicx-monitor .nicx-status-cell { min-width: 0; padding: .625rem .5rem .625rem 0; border-bottom: 1px solid var(--nicx-line); }
+.nicx-monitor .nicx-status-cell dt { font-size: .875rem; font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; }
+.nicx-monitor .nicx-status-cell dd { margin: .3rem 0 0; font-size: 1rem; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.nicx-monitor .nicx-primary-readouts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
+.nicx-monitor .nicx-primary-readouts dd { font-size: 1.25rem; }
+.nicx-monitor .nicx-allocation { max-width: 30rem; }
+.nicx-monitor .nicx-allocation-readout { grid-template-columns: minmax(0,1fr); margin-bottom: .25rem; }
+.nicx-monitor .nicx-queue { display: block; width: 100%; height: .5rem; margin: .3rem 0 .25rem; accent-color: currentColor; }
+.nicx-monitor .nicx-queue[hidden] { display: none; }
+.nicx-monitor .nicx-allocation > p { margin: .25rem 0 .5rem; }
+.nicx-monitor .nicx-independent-readouts { grid-template-columns: repeat(auto-fit,minmax(min(100%,15rem),1fr)); }
+.nicx-monitor .nicx-independent-readouts .nicx-status-cell { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-items: baseline; gap: .5rem; }
+.nicx-monitor .nicx-independent-readouts dd { margin: 0; font-size: .9375rem; font-weight: 550; }
+.nicx-monitor .nicx-independent-readouts dt { font-size: .9375rem; }
+.nicx-monitor .nicx-details { border-top: 1px solid var(--nicx-line); margin: .75rem 0; }
+.nicx-monitor .nicx-details summary {
+    min-height: 44px; padding: .7rem .1rem; cursor: pointer; font-weight: 650; overflow-wrap: anywhere;
+}
+.nicx-monitor .nicx-details summary:hover { background: var(--nicx-soft); }
+.nicx-monitor .nicx-details[open] { padding-bottom: .75rem; }
+.nicx-monitor .nicx-details[open] > summary { margin-bottom: .4rem; }
+.nicx-monitor .nicx-request-id, .nicx-monitor code { white-space: normal; overflow-wrap: anywhere; }
+.nicx-monitor .nicx-request-id { user-select: all; }
+.nicx-monitor .nicx-setup, .nicx-monitor .nicx-snapshot-result {
+    border-inline-start: 3px solid var(--nicx-accent); padding: .8rem 1rem; margin: .85rem 0 1.25rem;
+    background: var(--nicx-soft);
+}
+.nicx-monitor .nicx-save-note { margin: .75rem 0; font-size: .9375rem; }
+.nicx-monitor .nicx-setup-paths { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1rem; margin: .65rem 0; }
+.nicx-monitor .nicx-setup-paths > div { min-width: 0; padding: .5rem 0; border-block-start: 1px solid var(--nicx-line); }
+.nicx-monitor .nicx-setup-paths strong { display: block; margin-bottom: .25rem; }
+.nicx-monitor .nicx-setup-paths p { margin: 0; }
+.nicx-monitor .nicx-recovery-group { border-top: 1px solid var(--nicx-line); padding: .75rem 0 0; margin: .75rem 0; }
+.nicx-monitor .nicx-recovery-group .nicx-action-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap: 1rem; }
+.nicx-monitor .nicx-recovery-group .nicx-action { border-inline-start: 2px solid var(--nicx-line); padding-inline-start: .75rem; }
+.nicx-monitor .nicx-recovery-group .nicx-action .cbi-button { width: 100%; }
+.nicx-monitor .nicx-new-identity .nicx-action-grid { grid-template-columns: minmax(0,22rem); }
+.nicx-monitor [data-state=error], .nicx-monitor [data-state=failed] { border-inline-start: 3px solid var(--nicx-bad); padding-inline-start: .6rem; }
+.nicx-monitor .nicx-native-table-scroll { overflow-x: auto; max-width: 100%; margin: .75rem 0; }
+.nicx-monitor .nicx-native-table { border-collapse: collapse; width: 100%; min-width: 46rem; text-align: start; font-size: .875rem; font-variant-numeric: tabular-nums; }
+.nicx-monitor .nicx-native-table caption { text-align: start; padding: .5rem 0; font-weight: 650; }
+.nicx-monitor .nicx-native-table th, .nicx-monitor .nicx-native-table td { text-align: start; vertical-align: top; padding: .65rem .6rem; border-bottom: 1px solid var(--nicx-line); }
+.nicx-monitor .nicx-native-table thead { background: var(--nicx-soft); }
+.nicx-monitor .nicx-native-table tbody tr:hover { background: var(--nicx-soft); }
+.nicx-monitor .nicx-native-table th[scope=row] { white-space: nowrap; overflow-wrap: normal; }
+.nicx-monitor .nicx-native-table .nicx-numeric { text-align: end; }
+.nicx-monitor .nicx-schedule-preview { padding: .75rem 0; border-block-start: 1px solid var(--nicx-line); }
+.nicx-monitor .nicx-preset-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+.nicx-monitor .nicx-preset-controls label { display: grid; gap: .35rem; margin: 0; min-width: 0; }
+.nicx-monitor .nicx-preset-controls select { min-height: 44px; max-width: 100%; }
+.nicx-monitor .nicx-preset-controls .nicx-action-grid { margin: 0; }
+.nicx-monitor .nicx-settings .cbi-map { min-width: 0; }
+.nicx-monitor .nicx-settings > .nicx-toolbar { margin: 0 0 1rem; }
+.nicx-monitor .nicx-settings > .nicx-toolbar > button { grid-column: 1/-1; }
+.nicx-monitor .nicx-schedule-preview h3 { scroll-margin-top: 1rem; }
+.nicx-monitor .nicx-settings .cbi-tabmenu { display: flex; flex-wrap: wrap; gap: .25rem; background: none; border-bottom: 1px solid var(--nicx-line); margin-inline: 0; padding: 0; }
+.nicx-monitor .nicx-settings .cbi-tabmenu > li { min-width: 0; height: auto; max-width: 100%; margin: 0; }
+.nicx-monitor .nicx-settings .cbi-tabmenu > li > a { display: flex; align-items: center; min-height: 44px; white-space: normal; line-height: 1.3; }
+.nicx-monitor .nicx-settings [data-tab^="v2"][data-tab-active="true"] { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .5rem 1rem; }
+.nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value { min-width: 0; display: flex; flex-direction: column; align-items: stretch; margin: 0; padding: .45rem 0; }
+.nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value > .cbi-value-title { flex: 0 0 auto; text-align: start; padding: 0; min-height: 0; overflow-wrap: anywhere; }
+.nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value > .cbi-value-field { flex: 1 1 auto; margin: 0; min-width: 0; }
+.nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value input:not([type=checkbox]):not([type=radio]) { width: 100%; max-width: 12rem; min-height: 44px; }
+.nicx-monitor .nicx-schedule-guide { grid-column: 1/-1; margin: .35rem 0; font-size: .9375rem; line-height: 1.45; }
+.nicx-monitor .nicx-stream-heading { grid-column: 1/-1; border-top: 1px solid var(--nicx-line); padding-top: .6rem; margin: .45rem 0 0; text-transform: capitalize; }
+.nicx-monitor .nicx-stream-mode { grid-column: 1/-1; font-size: .875rem; line-height: 1.45; font-weight: 400; text-transform: none; margin: .2rem 0 0; }
+.nicx-monitor .nicx-draft-context { margin: .4rem 0 .75rem; font-size: .875rem; line-height: 1.45; }
+@media (max-width: 650px) {
+    .nicx-monitor .nicx-settings [data-tab^="v2"][data-tab-active="true"] { grid-template-columns: repeat(2,minmax(0,1fr)); }
+
+}
+.nicx-monitor .nicx-settings .cbi-value-field, .nicx-monitor .nicx-settings .cbi-value-description { min-width: 0; overflow-wrap: anywhere; }
+.nicx-monitor .nicx-settings input:not([type=checkbox]):not([type=radio]), .nicx-monitor .nicx-settings select { max-width: 100%; }
+.nicx-monitor .nicx-uplink-row label { display: grid; gap: .35rem; }
+.nicx-monitor .nicx-uplink-row input { max-width: 100%; min-height: 44px; }
+.nicx-monitor .nicx-uplink-row code { user-select: all; }
+.nicx-monitor .nicx-uplink-row { border-top: 1px solid var(--nicx-line); margin-top: .75rem; padding-top: .75rem; }
+.nicx-modal-fields { display: grid; gap: .85rem; margin: .75rem 0; }
+.nicx-modal-fields label { display: grid; gap: .35rem; min-width: 0; }
+.nicx-modal-fields input:not([type=checkbox]):not([type=radio]) { width: 100%; max-width: 100%; }
+@media (max-width: 650px) {
+    .nicx-monitor .nicx-nav button { padding-inline: .65rem; font-size: .9375rem; }
+    .nicx-monitor .nicx-status-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,10rem),1fr)); }
+    .nicx-monitor .nicx-allocation-readout, .nicx-monitor .nicx-independent-readouts { grid-template-columns: minmax(0,1fr); }
+    .nicx-monitor .nicx-primary-readouts dd { font-size: 1.08rem; }
+    .nicx-monitor .nicx-status-cell { padding: .65rem .5rem .65rem 0; }
+    .nicx-monitor .nicx-toolbar, .nicx-monitor .nicx-action-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .nicx-monitor .nicx-toolbar .nicx-dashboard-link { grid-column: 1/-1; }
+    .nicx-monitor .nicx-toolbar .cbi-button, .nicx-monitor .nicx-action-grid .cbi-button { width: 100%; }
+    .nicx-monitor .nicx-recovery-group .nicx-action-grid, .nicx-monitor .nicx-setup-paths { grid-template-columns: minmax(0,1fr); }
+    .nicx-monitor .nicx-preset-controls { display: grid; grid-template-columns: minmax(0,1fr); }
+
+}
+@media (forced-colors: active) {
+    .nicx-monitor .nicx-nav [aria-current=page]::after { background: Highlight; forced-color-adjust: none; }
 }
 
-/* Compact review pass: one primary action, one snapshot result. */
-.nicx-monitor .nicx-service-state { font-weight:600; margin:0 0 .35rem; }
-.nicx-monitor .nicx-snapshot-result { padding:.65rem .8rem; margin:.75rem 0; background:var(--nicx-soft); border:1px solid var(--nicx-line); border-radius:.45rem; }
-.nicx-monitor .nicx-snapshot-result h4 { margin:0 0 .35rem; }
-.nicx-monitor .nicx-action-grid > .nicx-action { padding:0; border:0; }
-.nicx-monitor .nicx-dashboard-link { font-weight:600; }
-.nicx-monitor .nicx-queue { display:block; }
-.nicx-modal-fields { display:grid; gap:.75rem; margin:.75rem 0; }
-.nicx-modal-fields label { display:grid; gap:.35rem; min-width:0; }
-.nicx-modal-fields input { width:100%; max-width:100%; box-sizing:border-box; }
-@media(max-width:600px) {
- .nicx-monitor .nicx-action-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.5rem; }
- .nicx-monitor .nicx-dashboard-link { grid-column:1/-1; }
- .nicx-monitor .nicx-action-grid > .nicx-action p { font-size:.8rem; line-height:1.4; }
+/* Identity values are long identifiers, not large gauges. */
+.nicx-monitor .nicx-identity-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.nicx-monitor .nicx-identity-grid .nicx-status-cell { padding-inline-end: .75rem; }
+.nicx-monitor .nicx-identity-grid .nicx-identity-value { grid-column: 1/-1; }
+.nicx-monitor .nicx-evidence-heading { margin: .9rem 0 .15rem; }
+.nicx-monitor .nicx-connection-test { margin-block: .75rem; }
+.nicx-monitor .nicx-identity-value dd { font-size: .95rem; font-weight: 550; user-select: all; }
+.nicx-monitor .nicx-new-identity { border-inline-start: 3px solid var(--nicx-warn); padding-inline-start: .85rem; }
+.nicx-monitor .nicx-new-identity .nicx-action { border: 0; padding: 0; }
+.nicx-monitor .nicx-estimate-results:not(:empty) { margin: 1rem 0; border-top: 1px solid var(--nicx-line); padding-top: .75rem; }
+.nicx-monitor .nicx-estimate-details li { margin: .5rem 0; overflow-wrap: anywhere; }
+.nicx-modal-fields .nicx-modal-consent { display: flex; align-items: flex-start; gap: .6rem; }
+.nicx-modal-fields .nicx-modal-consent input { width: auto; flex: 0 0 auto; margin-top: .25rem; }
+@media (max-width: 650px) {
+    .nicx-monitor .nicx-identity-grid { grid-template-columns: minmax(0,1fr); }
+    .nicx-monitor .nicx-identity-grid .nicx-status-cell { padding-inline-end: 0; }
+    .nicx-monitor .nicx-connection .nicx-toolbar > * { grid-column: 1/-1; }
+    .nicx-monitor .nicx-status-actions .nicx-toolbar > .nicx-action { align-self: stretch; }
 }
 
-/* Bounded native status table: keep horizontal scrolling within its labelled region. */
-.nicx-monitor .nicx-native-table-scroll { overflow-x:auto; max-width:100%; margin:.6rem 0; }
-.nicx-monitor .nicx-native-table { border-collapse:collapse; width:100%; min-width:46rem; text-align:start; font-size:.875rem; }
-.nicx-monitor .nicx-native-table caption { text-align:start; padding:.5rem; font-weight:600; }
-.nicx-monitor .nicx-native-table th,.nicx-monitor .nicx-native-table td { text-align:start; vertical-align:top; padding:.5rem; border-bottom:1px solid var(--nicx-line); }
-.nicx-monitor .nicx-native-table th[scope=row] { white-space:nowrap; }
-
-/* Native LuCI surfaces: flat rows, restrained status, clear task navigation. */
-.nicx-monitor .nicx-header {padding:.25rem 0 .75rem;border-bottom:1px solid var(--nicx-line)}
-.nicx-monitor .nicx-header h2 {margin-bottom:.25rem}
-.nicx-monitor .nicx-nav {display:flex;flex-wrap:wrap;gap:.25rem;border-bottom:1px solid var(--nicx-line);margin:.5rem 0 1rem}
-.nicx-monitor .nicx-nav button {flex:1 1 6rem;border-radius:0;box-shadow:none}
-.nicx-monitor .nicx-nav [aria-current=page] {box-shadow:inset 0 -3px currentColor}
-.nicx-monitor .nicx-section {border:0;border-top:1px solid var(--nicx-line);border-radius:0;padding:1rem 0;margin:0 0 1rem}
-.nicx-monitor .nicx-view {min-width:0}
-.nicx-monitor .nicx-toolbar {display:flex;align-items:start;gap:.5rem;flex-wrap:wrap;padding:0 0 .75rem}
-.nicx-monitor .nicx-toolbar>.cbi-button {min-height:2.75rem;display:inline-flex;align-items:center;justify-content:center;white-space:normal}
-.nicx-monitor .nicx-health {border-radius:0;border-top:0;border-bottom:0;border-inline-end:0}
-.nicx-monitor .nicx-section-heading {margin:1rem 0 .25rem}
-.nicx-monitor .nicx-status-grid {gap:0;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));border-top:1px solid var(--nicx-line)}
-.nicx-monitor .nicx-status-cell {padding:.75rem .6rem;border:0;border-bottom:1px solid var(--nicx-line);border-radius:0}
-.nicx-monitor .nicx-status-cell dd {font-size:1rem}
-.nicx-monitor .nicx-setup {border-radius:0;border-inline-start:3px solid currentColor;background:var(--nicx-soft)}
-@media(max-width:600px) {
- .nicx-monitor .nicx-toolbar {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
- .nicx-monitor .nicx-toolbar>* {min-width:0}
- .nicx-monitor .nicx-toolbar>.nicx-dashboard-link {grid-column:1/-1}
- .nicx-monitor .nicx-status-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+/* Give longer labels room on narrow phones; preserve whole-word wrapping. */
+@media (max-width: 350px) {
+    .nicx-monitor .nicx-preset-controls .nicx-action-grid { grid-template-columns: minmax(0,1fr); }
 }
 
-.nicx-monitor .nicx-setup-paths {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin:.75rem 0}
-.nicx-monitor .nicx-setup-paths>div {padding:.75rem;border:1px solid var(--nicx-line);min-width:0}
-.nicx-monitor .nicx-setup-paths strong {display:block;margin-bottom:.25rem}
-.nicx-monitor .nicx-setup-paths p {margin:0}
-@media(max-width:600px){.nicx-monitor .nicx-setup-paths{grid-template-columns:1fr}}
+.nicx-monitor .nicx-validation-note { margin: .5rem 0; overflow-wrap: anywhere; }
+.nicx-monitor .nicx-validation-note:empty { margin: 0; }
 
-/* Put recovery controls next to the status they act on. Keep local evidence
-   readable on a phone without depending on any cloud dashboard resource. */
-.nicx-monitor .nicx-status-actions:empty{display:none}
-.nicx-monitor .nicx-status-actions{margin:.75rem 0 1rem}
-.nicx-monitor .nicx-status-actions .nicx-toolbar{padding:0;display:flex;align-items:stretch;gap:.5rem}
-.nicx-monitor .nicx-status-actions .nicx-toolbar>*{min-width:0}
-.nicx-monitor .nicx-status-actions .nicx-toolbar>.cbi-button{min-height:2.75rem}
-.nicx-monitor .nicx-health{padding:1rem;border-radius:.4rem}
-.nicx-monitor .nicx-health h3{font-size:1.2rem;line-height:1.35;margin:.25rem 0}
-.nicx-monitor .nicx-status-cell dt{opacity:.9}
-.nicx-monitor .nicx-status-cell dd{font-size:1.1rem;line-height:1.35}
-.nicx-monitor .nicx-nav button{border-radius:.35rem .35rem 0 0}
-@media(max-width:600px){
- .nicx-monitor .nicx-status-actions .nicx-toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem}
- .nicx-monitor .nicx-status-actions .nicx-dashboard-link{grid-column:1/-1}
- .nicx-monitor .nicx-health{padding:.75rem}
- .nicx-monitor .nicx-status-cell dd{font-size:1rem}
-}
-
-@media(max-width:600px){
- .nicx-monitor .nicx-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem}
- .nicx-monitor .nicx-nav button{min-width:0;white-space:normal}
- .nicx-monitor .nicx-status-actions .nicx-toolbar .nicx-action{border:0;padding:0}
-}
-
-/* Identity-preserving recovery and new-device enrollment are separate tasks. */
-.nicx-monitor .nicx-recovery-group{border-top:1px solid var(--nicx-line);padding:.8rem 0 0;margin:.65rem 0 1rem}
-.nicx-monitor .nicx-recovery-group h4{font-size:1rem;margin:0 0 .35rem}
-.nicx-monitor .nicx-recovery-group .nicx-action-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.65rem}
-.nicx-monitor .nicx-recovery-group .nicx-action-grid>.nicx-action{padding:.65rem;border:1px solid var(--nicx-line);border-radius:.35rem}
-.nicx-monitor .nicx-new-identity .nicx-action-grid{grid-template-columns:minmax(0,22rem)}
-@media(max-width:600px){.nicx-monitor .nicx-recovery-group .nicx-action-grid{grid-template-columns:minmax(0,1fr)}}
+.nicx-monitor .nicx-model-warning { border-inline-start: 3px solid var(--nicx-warn); padding-inline-start: .65rem; }
+.nicx-monitor .nicx-estimate-results h4 { margin-block: .9rem .35rem; }

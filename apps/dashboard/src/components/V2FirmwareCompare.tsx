@@ -1,11 +1,12 @@
 import {useState} from 'react';
-import V2PlotFrame,{plotScale} from './V2PlotFrame';
+import V2PlotFrame from './V2PlotFrame';
 import {db} from '../lib/client';
 import {useV2Query} from '../lib/query';
 import {bootMetrics,compareBootSamples,validBootWindow,BOOT_ROW_LIMIT,BOOT_PRODUCER_LIMIT,type BootMetric,type BootRow} from '../lib/v2-boot-comparison';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
 import {Button,Input,QueryState} from './ui/primitives';
+import {formatMbps} from '../lib/v2-display-rate';
 type Inventory={boot_id:string;version:string|null;revision:string|null;kernel:string|null;agent_version:string|null;source_commit:string|null};
 type Request={a:string;b:string;start:number;end:number;metric:BootMetric;run:number};
 const db2=()=>db!.schema('monitor_v2');
@@ -37,9 +38,25 @@ async function bootRows(id:string,boot:string,request:Request,revision:string,si
  return rows;
 }
 const fmt=(v:number|undefined)=>v===undefined?'Not reported':v.toLocaleString(undefined,{maximumFractionDigits:3});
+export function bootOptionLabel(boot:{boot_id:string;version?:string|null;revision?:string|null},all:readonly {boot_id:string}[]){
+ let length=8;
+ while(length<boot.boot_id.length&&all.some(b=>b.boot_id!==boot.boot_id&&b.boot_id.slice(0,length)===boot.boot_id.slice(0,length)))length++;
+ return boot.boot_id.slice(0,length)+' · '+(boot.version??'Unknown firmware')+' · '+(boot.revision??'Unknown revision');
+}
+export function bootDraftIssue(a:string,b:string,start:string,end:string){
+ if(!a||!b)return 'Choose two retained boot identities.';
+ if(a===b)return 'Choose distinct baseline and comparison boots.';
+ if(!start.trim()||!end.trim()||!validBootWindow(Number(start),Number(end)))return 'Enter integer uptime seconds with an exclusive end after start, at most one hour apart.';
+ return '';
+}
+export function comparisonNumber(v:number){
+ if(!Number.isFinite(v))return 'Not reported';
+ if(v!==0&&Math.abs(v)<.001)return (v<0?'−':'')+'<0.001';
+ return v.toLocaleString(undefined,{maximumFractionDigits:3});
+}
 export default function V2FirmwareCompare({id}:{id:string}){
  const [a,setA]=useState(''),[b,setB]=useState(''),[start,setStart]=useState('300'),[end,setEnd]=useState('3600'),[metric,setMetric]=useState<BootMetric>('cpu');
- const [request,setRequest]=useState<Request|null>(null),[error,setError]=useState('');
+ const [request,setRequest]=useState<Request|null>(null),[error,setError]=useState(''),[exportStatus,setExportStatus]=useState('');
  const inventory=useV2Query(async signal=>{
   const r=await db2().from('structural_versions').select('boot_id,version:payload->>version,revision:payload->>revision,kernel:payload->>kernel,agent_version:payload->>agent_version,source_commit:payload->>source_commit')
     .eq('device_id',id).eq('kind','inventory').order('id',{ascending:false}).limit(31).abortSignal(signal);
@@ -58,39 +75,43 @@ export default function V2FirmwareCompare({id}:{id:string}){
   return {data:{...compareBootSamples(left,right,request.metric,request.start,request.end),revision:before.commit_revision,epoch:before.retention_epoch},error:null};
  },[id,request]);
  const result=comparison.data;
- const min=Math.min(0,...(result?.points??[]).flatMap(p=>[p.a,p.b])),max=Math.max(1,...(result?.points??[]).flatMap(p=>[p.a,p.b]));
- const change=(fn:()=>void)=>{fn();setRequest(null);setError('');};
- const valid=!!a&&!!b&&a!==b&&validBootWindow(Number(start),Number(end));
- return <section aria-label="Firmware comparison" className="stack">
+ const min=Math.min(0,...(result?.points??[]).flatMap(p=>[p.a,p.b])),max=Math.max(request?.metric==='cpu'?100:1,...(result?.points??[]).flatMap(p=>[p.a,p.b]));
+ const display=(v:number|undefined)=>v===undefined?'Not reported':request?.metric==='download'||request?.metric==='upload'?formatMbps(v):comparisonNumber(v)+' '+(request?bootMetrics[request.metric].unit:'');
+ const change=(fn:()=>void)=>{fn();setRequest(null);setError('');setExportStatus('');};
+ const issue=bootDraftIssue(a,b,start,end);
+ const valid=!issue&&boots.some(x=>x.boot_id===a)&&boots.some(x=>x.boot_id===b);
+ const bootInfo=(id:string)=>{const boot=boots.find(x=>x.boot_id===id);return boot?<span className="small muted">Boot ID: <span className="analytics-exact-token">{boot.boot_id}</span></span>:null;};
+ return <section aria-label="Firmware comparison" className="stack analytics-firmware">
   <h3>Firmware comparison</h3>
   <p className="small muted">Compare two retained boot inventories in the same uptime window. Firmware, workload, clients, radio conditions and configuration can differ; these observations do not establish causation. Only retained raw observations are used.</p>
   <QueryState {...inventory}>{inventory.data&&<>
    {inventory.data.limited&&<p className="notice warn">Only the newest 30 retained inventory versions are listed. Older boots may not be shown.</p>}
-   {boots.length<2?<p>Two distinct retained boot inventories are required.</p>:<form className="monitor-filter-grid" onSubmit={e=>{e.preventDefault();if(valid){setError('');setRequest({a,b,start:Number(start),end:Number(end),metric,run:(request?.run??0)+1});}}}>
-    <label>Baseline boot <select aria-label="Baseline boot" value={a} onChange={e=>change(()=>setA(e.target.value))}><option value="">Choose a boot</option>{boots.map(x=><option key={x.boot_id} value={x.boot_id}>{x.version??'Unknown firmware'} · {x.revision??'Unknown revision'} · {x.boot_id.slice(0,8)}</option>)}</select></label>
-    <label>Comparison boot <select aria-label="Comparison boot" value={b} onChange={e=>change(()=>setB(e.target.value))}><option value="">Choose a boot</option>{boots.map(x=><option key={x.boot_id} value={x.boot_id}>{x.version??'Unknown firmware'} · {x.revision??'Unknown revision'} · {x.boot_id.slice(0,8)}</option>)}</select></label>
-    <div className="two-col"><label>Start uptime (s)<Input type="number" min={0} max={10000000000} step={1} required value={start} onChange={e=>change(()=>setStart(e.target.value))}/></label><label>End uptime (s), exclusive<Input type="number" min={1} max={10000000000} step={1} required value={end} onChange={e=>change(()=>setEnd(e.target.value))}/></label></div>
+   {boots.length<2?<p>Two distinct retained boot inventories are required.</p>:<form className="analytics-boot-form monitor-filter-grid" onSubmit={e=>{e.preventDefault();if(valid){setError('');setRequest({a,b,start:Number(start),end:Number(end),metric,run:(request?.run??0)+1});}}}>
+    <label>Baseline boot <select aria-label="Baseline boot" value={a} onChange={e=>change(()=>setA(e.target.value))}><option value="">Select baseline boot</option>{boots.map(x=><option key={x.boot_id} value={x.boot_id}>{bootOptionLabel(x,boots)}</option>)}</select>{bootInfo(a)}</label>
+    <label>Comparison boot <select aria-label="Comparison boot" value={b} onChange={e=>change(()=>setB(e.target.value))}><option value="">Select comparison boot</option>{boots.map(x=><option key={x.boot_id} value={x.boot_id}>{bootOptionLabel(x,boots)}</option>)}</select>{bootInfo(b)}</label>
+    <div className="two-col"><label>Start uptime (s), inclusive<Input type="number" min={0} max={10000000000} step={1} required value={start} onChange={e=>change(()=>setStart(e.target.value))}/></label><label>End uptime (s), exclusive<Input type="number" min={1} max={10000000000} step={1} required value={end} onChange={e=>change(()=>setEnd(e.target.value))}/></label></div>
     <label>Comparison metric <select aria-label="Comparison metric" value={metric} onChange={e=>change(()=>setMetric(e.target.value as BootMetric))}>{Object.entries(bootMetrics).map(([k,v])=><option key={k} value={k}>{v.label}</option>)}</select></label>
-    <p className="small muted">One-hour maximum window; up to 500 retained samples per boot, one metric per comparison. Larger results are refused rather than silently truncated.</p>
-    <Button type="submit" disabled={!valid||!!request&&comparison.loading}>Compare boots</Button>
+    <p className="small muted">One-hour maximum window; up to 500 retained samples per boot, one metric per comparison. Larger results are refused rather than silently truncated. Changing a selection or uptime field clears the displayed result; select Compare boots to read again.</p>
+    <p id="boot-comparison-readiness" className="small muted">{issue||(!valid?'A selected boot is no longer in the retained inventory.':request&&comparison.loading?'Reading retained samples for the selected boots…':'Draft window: '+(Number(end)-Number(start)).toLocaleString()+' s. Measure: '+bootMetrics[metric].label+' ('+bootMetrics[metric].unit+'). Select Compare boots to read.')}</p><Button type="submit" aria-describedby="boot-comparison-readiness" disabled={!valid||!!request&&comparison.loading}>Compare boots</Button>
    </form>}
   </>}</QueryState>
   {request&&<QueryState {...comparison}>{result&&<>
-   <p>{result.points.length} of {result.possibleBins} one-minute uptime bins contain numeric observations in both boots. Baseline: {result.aRows} retained samples, {result.aOmitted} missing/invalid, {result.aAmbiguous} ambiguous same-time samples excluded. Comparison: {result.bRows} retained samples, {result.bOmitted} missing/invalid, {result.bAmbiguous} ambiguous samples excluded.</p>
+   <div className="analytics-match-context"><strong>{result.points.length} / {result.possibleBins} matched bins</strong><p>{result.points.length} of {result.possibleBins} one-minute uptime bins contain numeric observations in both boots. Baseline: {result.aRows} retained samples, {result.aOmitted} missing/invalid, {result.aAmbiguous} ambiguous same-time samples excluded. Comparison: {result.bRows} retained samples, {result.bOmitted} missing/invalid, {result.bAmbiguous} ambiguous samples excluded.</p><p className="small muted">Baseline: {result.aBins} eligible bins · Comparison: {result.bBins} eligible bins. {(request.end-request.start)%60>0?'The final bin is partial ('+((request.end-request.start)%60)+' s); each matched bin has equal weight.':'All requested bins are one minute.'}</p><p className="small muted">Baseline boot: <span className="analytics-exact">{request.a}</span><br/>Comparison boot: <span className="analytics-exact">{request.b}</span></p></div>
    {!result.points.length?<p>No overlapping numeric uptime bins; try another retained window.</p>:<>
     <p className="small muted">Each bin is an arithmetic sample mean; summary gives equal weight to matched bins. {request.metric==='download'||request.metric==='upload'?'Interval rates are approximate numeric conversions of exact byte strings, assigned by interval end; not exact totals.':''} Missing bins are excluded, not zero.</p>
-    <div className="monitor-comparison-summary">{(['a','b'] as const).map(k=><div className="monitor-comparison-metric" key={k}><strong>{k==='a'?'Baseline':'Comparison'} mean</strong><h4>{fmt(result[k]?.mean)} {bootMetrics[request.metric].unit}</h4><p>Min {fmt(result[k]?.min)} · max {fmt(result[k]?.max)}</p></div>)}</div>
-    <V2PlotFrame label="Matched uptime bin comparison chart" xMin={request.start} xMax={request.end} yMin={min} yMax={max} yUnit={bootMetrics[request.metric].unit} xLabel={v=>fmt(v)+' s'}>{result.points.map(p=>{
-      const {x,y}=plotScale(request.start,request.end,min,max),px=x(p.start_s);
-      return <g key={p.start_s}><line x1={px} x2={px} y1={y(p.a)} y2={y(p.b)} stroke="currentColor" opacity=".3"/><circle cx={px-2} cy={y(p.a)} r="4" fill="var(--chart-primary)"><title>Baseline: {fmt(p.a)} {bootMetrics[request.metric].unit}</title></circle><rect x={px+1} y={y(p.b)-3} width="6" height="6" fill="var(--chart-secondary)"><title>Comparison: {fmt(p.b)} {bootMetrics[request.metric].unit}</title></rect></g>;
+    <div className="monitor-comparison-summary">{(['a','b'] as const).map(k=><div className="monitor-comparison-metric" key={k}><strong>{k==='a'?'Baseline':'Comparison'} matched-bin mean</strong><h4>{display(result[k]?.mean)}</h4><p>Min {display(result[k]?.min)} · max {display(result[k]?.max)}</p></div>)}</div>
+    <div className="analytics-heading"><h4>Matched uptime bins</h4><span className="analytics-count">{result.points.length} of {result.possibleBins} matched</span></div><div className="analytics-legend analytics-shape-legend"><span data-series="0">Baseline</span><span data-series="1">Comparison</span></div>
+    <V2PlotFrame label="Matched uptime bin comparison chart" xMin={request.start} xMax={request.end} yMin={min} yMax={max} yUnit={bootMetrics[request.metric].unit} compact={result.points.length<=2} xLabel={v=>fmt(v)+' s'}>{({x,y})=>result.points.map(p=>{
+      const px=x(p.start_s);
+      return <g key={p.start_s}><line x1={px} x2={px} y1={y(p.a)} y2={y(p.b)} stroke="currentColor" opacity=".3"/><circle cx={px} cy={y(p.a)} r="4" fill="var(--chart-primary)"><title>Baseline: {comparisonNumber(p.a)} {bootMetrics[request.metric].unit} · uptime {p.start_s}–{p.end_s} s · {p.a_count} samples</title></circle><rect x={px-3} y={y(p.b)-3} width="6" height="6" fill="var(--chart-secondary)"><title>Comparison: {comparisonNumber(p.b)} {bootMetrics[request.metric].unit} · uptime {p.start_s}–{p.end_s} s · {p.b_count} samples</title></rect></g>;
     })}</V2PlotFrame>
-    <p className="small muted">Circles: baseline. Squares: comparison. Exact plotted bin means and sample counts below.</p>
-    <div role="region" tabIndex={0} aria-label="Matched uptime bins scroll area" style={{overflowX:'auto'}}><table><caption>Matched uptime bins ({bootMetrics[request.metric].unit})</caption><thead><tr>{['Uptime (s)','Baseline mean','Baseline samples','Comparison mean','Comparison samples'].map(x=><th key={x} scope="col">{x}</th>)}</tr></thead><tbody>{result.points.map(p=><tr key={p.start_s}><td>{p.start_s}–{p.end_s}</td><td>{fmt(p.a)}</td><td>{p.a_count}</td><td>{fmt(p.b)}</td><td>{p.b_count}</td></tr>)}</tbody></table></div>
+    <p className="small muted">Circles: baseline. Squares: comparison. Identical positions can overlap; the table distinguishes both measurements. Plotted bin means and sample counts are in the horizontally scrollable table below.</p>
+    <div className="analytics-table" role="region" tabIndex={0} aria-label="Matched uptime bins scroll area" style={{overflowX:'auto'}}><table><caption>Matched uptime bins only — per-bin arithmetic means ({bootMetrics[request.metric].unit}); end exclusive. Sample counts are independent. Rounded display; exported numeric means retain original precision.</caption><thead><tr>{['Uptime (s)','Baseline mean','Baseline samples','Comparison mean','Comparison samples'].map(x=><th key={x} scope="col">{x}</th>)}</tr></thead><tbody>{result.points.map(p=><tr key={p.start_s}><th scope="row">{p.start_s}–{p.end_s}</th><td>{comparisonNumber(p.a)}</td><td>{p.a_count}</td><td>{comparisonNumber(p.b)}</td><td>{p.b_count}</td></tr>)}</tbody></table></div>
     <div role="group" aria-label="Export matched uptime comparison">{(['json','csv'] as const).map(format=><Button key={format} disabled={comparison.refreshing||!!comparison.refreshError} onClick={()=>{try{
-     downloadV2Export({device:id,kind:'firmware-comparison',timezone:'UTC',metadata:{baseline:boots.find(x=>x.boot_id===request.a),comparison:boots.find(x=>x.boot_id===request.b),metric:request.metric,unit:bootMetrics[request.metric].unit,start_uptime_s:request.start,end_uptime_s:request.end,revision:result.revision,retention_epoch:result.epoch,matched_bins:result.points.length,possible_bins:result.possibleBins,scope:'matched retained one-minute bins only; equal-weight sample means; not causal evidence'}},result.points,format);setError('');
-    }catch(e){setError(actionError(e));}}}>Export comparison {format.toUpperCase()}</Button>)}</div>
+     downloadV2Export({device:id,kind:'firmware-comparison',timezone:'UTC',metadata:{baseline:boots.find(x=>x.boot_id===request.a),comparison:boots.find(x=>x.boot_id===request.b),metric:request.metric,unit:bootMetrics[request.metric].unit,start_uptime_s:request.start,end_uptime_s:request.end,revision:result.revision,retention_epoch:result.epoch,matched_bins:result.points.length,possible_bins:result.possibleBins,scope:'matched retained one-minute bins only; equal-weight sample means; not causal evidence'}},result.points,format);setError('');setExportStatus(format.toUpperCase()+' download requested for the matched bins.');
+    }catch(e){setExportStatus('');setError(actionError(e));}}}>Export comparison {format.toUpperCase()}</Button>)}</div>
    </>}
   </>}</QueryState>}
-  {error&&<p role="alert">{error}</p>}
+  {error&&<p role="alert">{error}</p>}{exportStatus&&<p role="status">{exportStatus}</p>}
  </section>;
 }
