@@ -60,7 +60,7 @@ def safe_config(preview, config: dict) -> str:
     return origin
 
 
-def check_built_bytes(dashboard: Path, worker: Path, public_key: str, preview) -> dict:
+def check_built_bytes(dashboard: Path, worker: Path, public_key: str, preview, manifest: dict) -> dict:
     if not (dashboard / "index.html").is_file() or not worker.is_file():
         raise ValueError("Missing built Preview assets/Worker")
     members = [p for p in sorted(dashboard.rglob("*")) if p.is_file()]
@@ -70,13 +70,15 @@ def check_built_bytes(dashboard: Path, worker: Path, public_key: str, preview) -
     size = worker.stat().st_size + sum(p.stat().st_size for p in members)
     if size <= 0 or size > MAX_BUILD_BYTES:
         raise ValueError("Preview assets exceed bound")
-    scripts = [p for p in members if p.suffix == ".js"]
-    script_bytes = b"".join(p.read_bytes() for p in scripts)
-    if (public_key.encode() not in script_bytes
-            or preview.PREVIEW_DATABASE.encode() not in script_bytes
-            or preview.PRODUCTION_DATABASE.encode() in script_bytes
+    scripts = {p.relative_to(dashboard).as_posix(): p.read_bytes()
+               for p in members if p.suffix == ".js"}
+    # Inspect ALL assets for leaked Production destinations/secrets, but prove
+    # the required Beta key and URL only from actual browser-reachable chunks.
+    # An unreferenced decoy .js file is never valid release attestation.
+    script_bytes = b"".join(scripts.values())
+    if (preview.PRODUCTION_DATABASE.encode() in script_bytes
             or re.search(rb"sb_secret_[A-Za-z0-9_-]{8,}", script_bytes)):
-        raise ValueError("Built browser assets do not prove isolated publishable Beta configuration")
+        raise ValueError("Unsafe browser asset")
     result = {}
     for p in [worker, *members]:
         name = "worker.js" if p == worker else "dashboard/" + p.relative_to(dashboard).as_posix()
@@ -88,6 +90,46 @@ def check_built_bytes(dashboard: Path, worker: Path, public_key: str, preview) -
     entry = "dashboard/" + references[0].decode("ascii")
     if entry not in result:
         raise ValueError("Built dashboard script was not included in attested assets")
+    # Vite's own build manifest is the authoritative module import graph.
+    # Do not infer reachable imports from arbitrary JS strings: an unused
+    # "assets/decoy.js" literal can otherwise certify forged Beta bindings.
+    if not isinstance(manifest, dict) or not 0 < len(manifest) <= MAX_BUILD_FILES:
+        raise ValueError("Missing bounded Vite build manifest")
+    entries = [(k, v) for k, v in manifest.items()
+               if isinstance(v, dict) and v.get("isEntry") is True]
+    if (len(entries) != 1 or entries[0][1].get("file")
+            != references[0].decode("ascii")):
+        raise ValueError("HTML entrypoint disagrees with Vite manifest")
+    visited = set()
+    queue = [entries[0][0]]
+    reachable = []
+    while queue:
+        name = queue.pop()
+        if name in visited:
+            continue
+        row = manifest.get(name)
+        if not isinstance(row, dict) or len(visited) >= MAX_BUILD_FILES:
+            raise ValueError("Vite import graph has an invalid node")
+        path = row.get("file")
+        if (not isinstance(path, str)
+                or not re.fullmatch(r"assets/[A-Za-z0-9_-]+\.js", path)
+                or path not in scripts):
+            raise ValueError("Vite imported chunk is absent or unsafe")
+        visited.add(name)
+        reachable.append(scripts[path])
+        for field in ("imports", "dynamicImports"):
+            dependencies = row.get(field, [])
+            if not isinstance(dependencies, list):
+                raise ValueError("Malformed Vite import list")
+            for dependency in dependencies:
+                if not isinstance(dependency, str) or dependency not in manifest:
+                    raise ValueError("Missing Vite import metadata")
+                if dependency not in visited:
+                    queue.append(dependency)
+    exposed = b"".join(reachable)
+    if (public_key.encode() not in exposed
+            or preview.PREVIEW_DATABASE.encode() not in exposed):
+        raise ValueError("Actual browser entrypoint graph lacks isolated Beta configuration")
     return {"asset_count": len(result), "total_bytes": size,
             "worker_sha256": result["worker.js"],
             "index_sha256": result["dashboard/index.html"],
@@ -109,10 +151,20 @@ def check_existing_preview_secret() -> None:
     # or inherit a Production secret. No mutation is permitted here.
     result = subprocess.run(
         ["pnpm", "--filter", "@nicx/worker", "exec", "wrangler", "preview",
-         "secret", "list", "--name", PREVIEW_NAME, "--worker-name", WORKER_NAME],
+         "secret", "list", "--name", PREVIEW_NAME, "--worker-name", WORKER_NAME,
+         "--json"],
         cwd=ROOT, capture_output=True, text=True, timeout=60, check=True)
-    if "SUPABASE_SECRET_KEY" not in result.stdout:
-        raise ValueError("Named Beta Preview is missing its isolated Supabase secret")
+    try:
+        names = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError("Named Beta Preview secret inventory was not JSON") from exc
+    # An unexpected extra named secret could contain privileged Production
+    # credentials. Never accept mere substrings like NO_SUPABASE_SECRET_KEY.
+    if (not isinstance(names, list) or len(names) != 1
+            or not isinstance(names[0], dict)
+            or names[0].get("name") != "SUPABASE_SECRET_KEY"
+            or names[0].get("type") != "secret_text"):
+        raise ValueError("Named Beta Preview has unexpected secret bindings")
 
 
 def main() -> int:
@@ -140,15 +192,27 @@ def main() -> int:
         env = bundle.build_environment(work, preview.PREVIEW_DATABASE, key, "alpha")
         dashboard, worker = work / "dashboard", work / "worker"
         subprocess.run(["pnpm", "--filter", "@nicx/dashboard", "build",
-                        "--outDir", str(dashboard)],
+                        "--outDir", str(dashboard), "--manifest"],
                        cwd=ROOT, env=env, check=True, timeout=300)
+        manifest_path = dashboard / ".vite/manifest.json"
+        if (not manifest_path.is_file() or manifest_path.is_symlink()
+                or manifest_path.stat().st_size > 512_000):
+            raise ValueError("Vite did not produce an exact bounded build manifest")
+        manifest_bytes = manifest_path.read_bytes()
+        manifest = json.loads(manifest_bytes)
+        manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+        # The manifest drives verification only; never publish internal source
+        # input paths as browser assets or let it change the Worker dry-run.
+        manifest_path.unlink()
+        manifest_path.parent.rmdir()
         subprocess.run(["pnpm", "--filter", "@nicx/worker", "exec", "wrangler",
                         "versions", "upload", "--config", str(config_path),
                         "--dry-run", "--outdir", str(worker), "--assets", str(dashboard)],
                        cwd=ROOT, env=env, check=True, timeout=180)
         compiled = worker / "index.js"
         bundle.check_local_preview(work, compiled, dashboard, config, env)
-        evidence = check_built_bytes(dashboard, compiled, key, preview)
+        evidence = check_built_bytes(dashboard, compiled, key, preview, manifest)
+        evidence["vite_manifest_sha256"] = manifest_sha256
         built_worker = work / "worker.js"
         if (hashlib.sha256(built_worker.read_bytes()).hexdigest()
                 != evidence["worker_sha256"]):
@@ -187,6 +251,9 @@ def main() -> int:
                                 timeout=240, capture_output=True, text=True)
         if result.returncode != 0:
             raise ValueError("Cloudflare named Beta Preview deployment failed")
+        # A new Preview deployment must retain exactly its own single Beta
+        # service secret; never infer persistence from an earlier deployment.
+        check_existing_preview_secret()
         # Wrangler stdout is not forwarded (could contain bindings); report
         # only attested bytes/identity. UI02 independently checks live URLs.
         print(json.dumps({k: v for k, v in evidence.items()

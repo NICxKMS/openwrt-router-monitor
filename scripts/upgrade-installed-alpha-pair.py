@@ -46,6 +46,9 @@ OPS = re.compile(
 SHA = re.compile(r"[a-f0-9]{64}", re.ASCII)
 COMMIT = re.compile(r"[a-f0-9]{40}", re.ASCII)
 STAGE = re.compile(r"/tmp/nicx-alpha-upgrade\.[A-Za-z0-9]+", re.ASCII)
+SPOOL_REL = "tmp/nicx-telemetry/native-v2/active/spool"
+SPOOL_DIR = "/" + SPOOL_REL
+SPOOL_INDEX = SPOOL_DIR + "/spool-state"
 
 def load(name: str, file: str):
     spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
@@ -97,6 +100,14 @@ def exact_pair_plan(text: str, old: str, new: str, action: str) -> None:
     lines = text.split("\n")
     if lines[-1] == "":
         lines.pop()
+    # APK3 emits a final installed-size summary even for a successful offline
+    # exact two-package transaction. A summary is not another package action.
+    if len(lines) == 3:
+        if re.fullmatch(
+                r"OK: (?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,2})? "
+                r"(?:KiB|MiB|GiB) in [1-9][0-9]{0,7} packages", lines[2]) is None:
+            raise ValueError("Unexpected APK post-transaction output")
+        lines.pop()
     if len(lines) != 2:
         raise ValueError("APK must upgrade the two monitor packages and nothing else")
     found = set()
@@ -111,7 +122,7 @@ def exact_pair_plan(text: str, old: str, new: str, action: str) -> None:
     if found != set(NAMES):
         raise ValueError("Missing exact matching package pair")
 
-def check_spool_backup(archive: Path) -> tuple[int, str]:
+def check_spool_backup(archive: Path) -> tuple[int, str, str]:
     """Check an owner-private *frozen* state backup; never print its contents."""
     if archive.lstat().st_mode & 0o077:
         raise ValueError("Private backup is accessible to other users")
@@ -119,6 +130,8 @@ def check_spool_backup(archive: Path) -> tuple[int, str]:
         names = set()
         spool = None
         config = None
+        payloads = {}
+        spool_dir = SPOOL_REL + "/"
         for member in tar:
             name = member.name.removeprefix("./").rstrip("/")
             if (name.startswith("/") or ".." in name.split("/")
@@ -133,11 +146,26 @@ def check_spool_backup(archive: Path) -> tuple[int, str]:
                 if not member.isfile() or not 0 < member.size <= 65536:
                     raise ValueError("Invalid backed-up UCI configuration")
                 config = tar.extractfile(member).read()
-            if name == "tmp/nicx-telemetry/spool-state":
-                if not member.isfile() or member.size != 12064:
-                    raise ValueError("Unexpected volatile queue index format")
-                spool = tar.extractfile(member).read()
-        if "etc/config/nicx-telemetry" not in names or "tmp/nicx-telemetry/spool-state" not in names:
+            if name.startswith(spool_dir):
+                basename = name[len(spool_dir):]
+                if (not basename or "/" in basename or not member.isfile()
+                        or member.mode & 0o777 != 0o600 or member.uid != 0
+                        or not (basename in ("spool-state", "spool.lock")
+                                or re.fullmatch(r"i[0-9]{2}-[0-9]{16}", basename))
+                        or member.size < 0 or member.size > 512 * 1024
+                        or len(payloads) >= 136):
+                    raise ValueError("Unexpected private spool file/type/mode")
+                body = tar.extractfile(member).read()
+                if len(body) != member.size:
+                    raise ValueError("Truncated private spool file")
+                payloads[basename] = body
+                if basename == "spool-state":
+                    if member.size != 12064:
+                        raise ValueError("Unexpected volatile queue index format")
+                    spool = body
+        if ("etc/config/nicx-telemetry" not in names
+                or spool_dir + "spool-state" not in names
+                or spool_dir + "spool.lock" not in names):
             raise ValueError("No complete retained config/queue state backup")
     if len(spool) != 12064 or zlib.crc32(spool[:12060]) != struct.unpack("<I", spool[12060:])[0]:
         raise ValueError("Frozen volatile queue index CRC failed")
@@ -153,7 +181,34 @@ def check_spool_backup(archive: Path) -> tuple[int, str]:
     count, pending, length = struct.unpack_from("<QQQ", spool, 188)
     if count > 128 or pending != 0 or length != 0:
         raise ValueError("In-flight batch or impossible queue index: cannot upgrade safely")
-    return count, hashlib.sha256(spool).hexdigest()
+    # Exact V3 on-disk index layout: 128 serialized 10x-u64 rows immediately
+    # before its final u32 CRC. Validate each queued payload's own length/CRC;
+    # merely preserving the index SHA cannot establish retained observations.
+    expected = {"spool-state", "spool.lock"}
+    if payloads.get("spool.lock") != b"":
+        raise ValueError("Volatile queue lock must be empty")
+    for i in range(count):
+        code, seq, _revision, _source, _due, size, _cost, check, _alloc, _flags = struct.unpack_from(
+            "<10Q", spool, 12064 - 4 - 128 * 80 + i * 80)
+        if not (1 <= code <= 21 and 0 < seq <= 9007199254740991
+                and 0 < size <= 512 * 1024 and check <= 0xffffffff):
+            raise ValueError("Invalid V3 queued item metadata")
+        basename = f"i{code:02}-{seq:016}"
+        expected.add(basename)
+        body = payloads.get(basename)
+        if body is None or len(body) != size or zlib.crc32(body) != check:
+            raise ValueError("Missing or corrupted queued observation payload")
+    if set(payloads) != expected:
+        raise ValueError("Unindexed, missing or orphaned private spool files")
+    # BusyBox sha256sum format, filenames sorted in C locale. The physical
+    # router computes the same single SHA without exporting any filenames or
+    # contents, allowing pre/post package checks against all retained files.
+    lines = b"".join(
+        hashlib.sha256(payloads[name]).hexdigest().encode("ascii")
+        + b"  " + name.encode("ascii") + b"\n"
+        for name in sorted(payloads)
+    )
+    return count, hashlib.sha256(spool).hexdigest(), hashlib.sha256(lines).hexdigest()
 
 def shell_remote(remote, ssh, argv, *, timeout=15, raw=False):
     stdout = remote(ssh, argv, capture=True, timeout=timeout).stdout
@@ -178,8 +233,9 @@ test "$(id -u)" = 0
 test -f /etc/config/nicx-telemetry && test ! -L /etc/config/nicx-telemetry
 test -d /etc/nicx-telemetry && test ! -L /etc/nicx-telemetry
 test -d /tmp/nicx-telemetry && test ! -L /tmp/nicx-telemetry
-test -f /tmp/nicx-telemetry/spool-state && test ! -L /tmp/nicx-telemetry/spool-state
-test "$(wc -c </tmp/nicx-telemetry/spool-state)" = 12064
+test -d /tmp/nicx-telemetry/native-v2/active/spool && test ! -L /tmp/nicx-telemetry/native-v2/active/spool
+test -f /tmp/nicx-telemetry/native-v2/active/spool/spool-state && test ! -L /tmp/nicx-telemetry/native-v2/active/spool/spool-state
+test "$(wc -c </tmp/nicx-telemetry/native-v2/active/spool/spool-state)" = 12064
 test -z "$(uci -q changes nicx-telemetry)"
 test "$(uci -q get nicx-telemetry.main.protocol_version)" = 2
 test "$(uci -q get nicx-telemetry.main.endpoint)" = https://beta.router.nicx.me
@@ -216,12 +272,38 @@ def archive_four_pairs(old: Path, new: Path, old_ver: str, new_ver: str, output:
                 path = regular(root / f"{name}-{version}.apk", MAX_ARTIFACT)
                 tar.add(path, arcname=f"{prefix}/{path.name}", recursive=False)
 
-def current_spool_hash(remote, ssh):
-    v = shell_remote(remote, ssh, ["sha256sum", "/tmp/nicx-telemetry/spool-state"])
-    m = re.fullmatch(r"([a-f0-9]{64})\s+/tmp/nicx-telemetry/spool-state", v)
-    if not m:
-        raise ValueError("Unknown live queue index hash")
-    return m[1]
+def current_spool_fingerprint(remote, ssh):
+    # Hash every regular private file in the actual native V2 spool directory,
+    # not just the index. No queued payload or filename is returned over SSH.
+    # Source is BusyBox ash: shell glob is sorted under C locale, and each
+    # digest command is checked before the final aggregate SHA is returned.
+    script = r'''set -eu
+LC_ALL=C; export LC_ALL
+cd /tmp/nicx-telemetry/native-v2/active/spool
+test -f spool-state && test ! -L spool-state
+test "$(stat -c '%u:%a' .)" = '0:700'
+for hidden in .[!.]* ..?*; do
+  if [ -e "$hidden" ]; then exit 1; fi
+done
+hashes=""
+for f in *; do
+  case "$f" in
+    spool-state|spool.lock|i[0-9][0-9]-[0-9]*) ;;
+    *) exit 1 ;;
+  esac
+  test -f "$f" && test ! -L "$f"
+  test "$(stat -c '%u:%a:%h' "$f")" = '0:600:1'
+  h=$(sha256sum "$f")
+  hashes="${hashes}${h}
+"
+done
+printf '%s' "$hashes" | sha256sum
+'''
+    result = shell_remote(remote, ssh, ["sh", "-c", script])
+    match = re.fullmatch(r"([a-f0-9]{64})[ \t]+-", result)
+    if match is None:
+        raise ValueError("Private spool manifest fingerprint not verified")
+    return match[1]
 
 def verify_versions(installer, ssh, old_map, version):
     now = installer.packages(ssh, installer.APK, "installed")
@@ -326,8 +408,8 @@ test -z "$(pidof nicx-daemon || true)"
             shell_remote(remote, ssh, ["sh", "-c", disable], timeout=45)
             save_private(["tar","-C","/","-cf","-","etc/config/nicx-telemetry",
                           "etc/nicx-telemetry","tmp/nicx-telemetry"], frozen)
-            count, stable_spool = check_spool_backup(frozen)
-            if current_spool_hash(remote, ssh) != stable_spool:
+            count, stable_spool, stable_manifest = check_spool_backup(frozen)
+            if current_spool_fingerprint(remote, ssh) != stable_manifest:
                 raise ValueError("Spool changed during verified private backup; aborting")
             backed_up = True
             print(f"Private same-boot backup verified; {count} retained observations; no pending batch.")
@@ -338,7 +420,7 @@ test -z "$(pidof nicx-daemon || true)"
             stopped = shell_remote(remote, ssh, ["sh", "-c", "set -eu; test $(uci -q get nicx-telemetry.main.enabled) = 0; test -z \"$(pidof nicx-daemon || true)\"; printf SAFE"])
             if stopped != "SAFE":
                 raise ValueError("Package hooks unexpectedly started native telemetry")
-            if current_spool_hash(remote, ssh) != stable_spool:
+            if current_spool_fingerprint(remote, ssh) != stable_manifest:
                 raise ValueError("Post-install volatile queue mismatch; keep stopped for manual recovery")
             # Never let package hooks silently reset bound identity/configuration.
             # The original config is privately copied from local backup below.
@@ -371,7 +453,7 @@ test -z "$(pidof nicx-daemon || true)"
             if mutation_started and backed_up and not apk_attempted:
                 try:
                     verify_versions(installer, ssh, installed, OLD_VERSION)
-                    if current_spool_hash(remote, ssh) != stable_spool:
+                    if current_spool_fingerprint(remote, ssh) != stable_manifest:
                         raise ValueError("Spool changed during pre-APK step")
                     with original_config.open("rb") as stream:
                         subprocess.run([*ssh, "tar", "-xf", "-", "-C", "/"],
@@ -386,13 +468,13 @@ test -z "$(pidof nicx-daemon || true)"
                 try:
                     shell_remote(remote, ssh, ["sh", "-c",
                        'set -eu; uci set nicx-telemetry.main.enabled=0; uci commit nicx-telemetry; /etc/init.d/nicx-telemetry stop; test -z "$(pidof nicx-daemon || true)"'], timeout=45)
-                    if current_spool_hash(remote, ssh) != stable_spool:
+                    if current_spool_fingerprint(remote, ssh) != stable_manifest:
                         raise ValueError("Spool changed; cannot auto-rollback without review")
                     rollback_plan = shell_remote(remote, ssh, strict_apk_router_command(old_paths, mode="rollback", simulate=True), raw=True)
                     exact_pair_plan(rollback_plan, NEW_VERSION, OLD_VERSION, "Downgrading")
                     shell_remote(remote, ssh, strict_apk_router_command(old_paths, mode="rollback"), timeout=120)
                     verify_versions(installer, ssh, installed, OLD_VERSION)
-                    if current_spool_hash(remote, ssh) != stable_spool:
+                    if current_spool_fingerprint(remote, ssh) != stable_manifest:
                         raise ValueError("Spool changed during rollback; leave service stopped")
                     with original_config.open("rb") as stream:
                         subprocess.run([*ssh, "tar", "-xf", "-", "-C", "/"],

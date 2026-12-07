@@ -4,6 +4,7 @@ import importlib.util
 import io
 from pathlib import Path
 import os
+import subprocess
 import struct
 import sys
 import tarfile
@@ -28,6 +29,12 @@ DEVICE = b"11111111-1111-4111-8111-111111111111"
 BOOT = b"22222222-2222-4222-8222-222222222222"
 PRODUCER = b"33333333-3333-4333-8333-333333333333"
 
+def spool_payloads(count):
+    return {
+        f"i{1 + i % 21:02}-{i + 1:016}": ("sample-%d" % i).encode()
+        for i in range(count)
+    }
+
 def spool_state(count=37, pending=0, batch_len=0, wrong_magic=False, wrong_device=False,
                 wrong_boot=False, wrong_producer=False):
     body = bytearray(12064)
@@ -36,11 +43,16 @@ def spool_state(count=37, pending=0, batch_len=0, wrong_magic=False, wrong_devic
     body[44:80] = b"x"*36 if wrong_boot else BOOT
     body[80:116] = b"0"*36 if wrong_producer else PRODUCER
     struct.pack_into("<QQQ", body, 188, count, pending, batch_len)
+    for i, payload in enumerate(list(spool_payloads(count).values())[:128]):
+        struct.pack_into("<10Q", body, 12064 - 4 - 128 * 80 + i * 80,
+                         1 + i % 21, i + 1, 1, 1, 1, len(payload),
+                         len(payload), zlib.crc32(payload), 4096, 0)
     struct.pack_into("<I", body, 12060, zlib.crc32(body[:12060]))
     return bytes(body)
 
 def tar_state(path, *, count=37, pending=0, corrupt=False, link=False, add_config=True,
-              wrong_magic=False, wrong_device=False, wrong_boot=False, wrong_producer=False):
+              wrong_magic=False, wrong_device=False, wrong_boot=False, wrong_producer=False,
+              missing_payload=False, corrupt_payload=False, extra_payload=False, bad_lock=False):
     data = spool_state(count, pending, 0, wrong_magic, wrong_device, wrong_boot, wrong_producer)
     if corrupt:
         data = data[:-1] + bytes([data[-1] ^ 1])
@@ -51,13 +63,34 @@ def tar_state(path, *, count=37, pending=0, corrupt=False, link=False, add_confi
             item.mode = 0o600
             item.size = len(cfg)
             tar.addfile(item, io.BytesIO(cfg))
-        index = tarfile.TarInfo("tmp/nicx-telemetry/spool-state")
+        root = runner.SPOOL_REL + "/"
+        index = tarfile.TarInfo(root + "spool-state")
+        index.mode = 0o600
         if link:
             index.type = tarfile.SYMTYPE
             index.linkname = "/etc/shadow"
         else:
             index.size = len(data)
         tar.addfile(index, None if link else io.BytesIO(data))
+        lock_data = b"x" if bad_lock else b""
+        lock = tarfile.TarInfo(root + "spool.lock")
+        lock.mode = 0o600
+        lock.size = len(lock_data)
+        tar.addfile(lock, io.BytesIO(lock_data))
+        for n, (name, payload) in enumerate(spool_payloads(count).items()):
+            if missing_payload and n == 0:
+                continue
+            if corrupt_payload and n == 0:
+                payload = b"X" * len(payload)
+            item = tarfile.TarInfo(root + name)
+            item.mode = 0o600
+            item.size = len(payload)
+            tar.addfile(item, io.BytesIO(payload))
+        if extra_payload:
+            item = tarfile.TarInfo(root + "i02-0000000000000123")
+            item.mode = 0o600
+            item.size = 3
+            tar.addfile(item, io.BytesIO(b"bad"))
 
 class UpgradePlan(unittest.TestCase):
     def test_exact_two_signed_upgrades_and_final_newline(self):
@@ -70,6 +103,19 @@ class UpgradePlan(unittest.TestCase):
                 for i, name in enumerate(names, 1))
             self.assertIsNone(runner.exact_pair_plan(text,runner.OLD_VERSION,runner.NEW_VERSION,"Upgrading"))
             self.assertIsNone(runner.exact_pair_plan(text+"\n",runner.OLD_VERSION,runner.NEW_VERSION,"Upgrading"))
+
+    def test_real_apk3_final_summary_is_not_a_third_operation(self):
+        summary = "OK: 71.5 MiB in 224 packages"
+        for action, old, new in (("Upgrading", runner.OLD_VERSION, runner.NEW_VERSION),
+                                 ("Downgrading", runner.NEW_VERSION, runner.OLD_VERSION)):
+            valid = operations(old, new, action)
+            runner.exact_pair_plan(valid + "\n" + summary, old, new, action)
+            runner.exact_pair_plan(valid + "\n" + summary + "\n", old, new, action)
+            for bad in ("OK: no packages", "OK: 71.5 MiB in 0 packages",
+                        "OK: 71.5 MiB in 224 packages\x1b[0m",
+                        "Warning: unknown package", "OK: 71.5 MiB in 224 packages\nextra"):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    runner.exact_pair_plan(valid + "\n" + bad, old, new, action)
 
     def test_matching_signed_rollback_only(self):
         text = operations(runner.NEW_VERSION,runner.OLD_VERSION,action="Downgrading")
@@ -159,18 +205,66 @@ class BackupState(unittest.TestCase):
     def test_valid_frozen_queue_must_preserve_nonzero_records(self):
         tar_state(self.archive,count=37)
         os.chmod(self.archive,0o600)
-        count,digest=runner.check_spool_backup(self.archive)
+        count,digest,manifest=runner.check_spool_backup(self.archive)
         self.assertEqual(count,37)
         self.assertEqual(digest,hashlib.sha256(spool_state()).hexdigest())
+        self.assertRegex(manifest,r"^[a-f0-9]{64}$")
 
     def test_reject_pending_crc_corruption_symlink_and_missing_config(self):
         for change in (dict(pending=1),dict(corrupt=True),dict(link=True),dict(add_config=False),
                        dict(count=129),dict(wrong_magic=True),dict(wrong_device=True),
-                       dict(wrong_boot=True),dict(wrong_producer=True)):
+                       dict(wrong_boot=True),dict(wrong_producer=True),
+                       dict(missing_payload=True),dict(corrupt_payload=True),
+                       dict(extra_payload=True),dict(bad_lock=True)):
             with self.subTest(change=change):
                 tar_state(self.archive,**change)
                 os.chmod(self.archive,0o600)
                 with self.assertRaises(ValueError):runner.check_spool_backup(self.archive)
+
+    def test_shell_fingerprint_matches_archive_all_payloads_and_detects_mutation(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            # Same positive row count as the authorized physical JIDU witness:
+            # 35 retained payload files, but synthetic identities and contents.
+            contents = {"spool-state": spool_state(35), "spool.lock": b"",
+                        **spool_payloads(35)}
+            tar_state(self.archive, count=35)
+            os.chmod(self.archive, 0o600)
+            _, _, expected = runner.check_spool_backup(self.archive)
+            for name, body in contents.items():
+                (folder / name).write_bytes(body)
+                (folder / name).chmod(0o600)
+
+            def local_remote(_remote, _ssh, argv, **kwargs):
+                assert argv[:2] == ["sh", "-c"]
+                script = argv[2].replace(runner.SPOOL_DIR, str(folder))
+                # Remote runs as root; isolated host unit harness uses this
+                # unprivileged test process while retaining exact mode checks.
+                script = script.replace("'0:700'", f"'{os.getuid()}:700'")
+                script = script.replace("'0:600:1'", f"'{os.getuid()}:600:1'")
+                out = subprocess.run(["/bin/sh", "-c", script], capture_output=True,
+                                     text=True, check=True)
+                return out.stdout.strip()
+
+            with mock.patch.object(runner, "shell_remote", local_remote):
+                self.assertEqual(runner.current_spool_fingerprint(None, None), expected)
+                # Index SHA is unchanged; mutation of one retained item MUST
+                # change the entire private queue fingerprint.
+                first = next(iter(spool_payloads(35)))
+                (folder / first).write_bytes(b"tampered")
+                self.assertNotEqual(runner.current_spool_fingerprint(None, None), expected)
+                (folder / first).write_bytes(spool_payloads(35)[first])
+                (folder / "unknown").write_bytes(b"extra")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    runner.current_spool_fingerprint(None, None)
+                (folder / "unknown").unlink()
+                (folder / first).chmod(0o644)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    runner.current_spool_fingerprint(None, None)
+                (folder / first).chmod(0o600)
+                (folder / ".hidden").write_bytes(b"hidden")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    runner.current_spool_fingerprint(None, None)
 
     def test_private_archive_must_not_be_world_readable(self):
         tar_state(self.archive)

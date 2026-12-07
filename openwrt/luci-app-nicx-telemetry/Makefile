@@ -11,6 +11,15 @@ LUCI_EXTRA_DEPENDS:=nicx-telemetry (=$(PKG_VERSION)-r$(PKG_RELEASE))
 LUCI_PKGARCH:=all
 PKG_LICENSE:=MIT
 
+# Publish exact source-authored CSS/JS bytes. The firmware-native supplemental
+# builder otherwise defaults to jsmin/csstidy, breaking the immutable static
+# payload/source verification (and may create stray *.js.o/*.css.o artifacts).
+# Recipe-local settings are fingerprinted by the native SDK cache, so a new
+# object group is compiled instead of silently reusing a previously minified
+# package. Do not override other system LuCI packages or full-firmware flags.
+LUCI_MINIFY_JS:=0
+LUCI_MINIFY_CSS:=0
+
 # LuCI copies the source tree with its existing file modes. Git does not
 # preserve non-executable permission bits, so normalize only the four
 # public static payload files in the staged package, not the checkout.

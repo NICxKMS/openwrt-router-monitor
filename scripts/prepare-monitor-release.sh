@@ -2,7 +2,7 @@
 # Build the exact versioned, signed release assets locally, then optionally create a GitHub draft.
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-  echo "Usage: $0 TAG PREPARED_SDK NEW_OUTPUT_DIR SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY [--draft]" >&2
+  echo "Usage: $0 TAG PINNED_FIRMWARE_SDK NEW_OUTPUT_DIR SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY [--draft]" >&2
   exit 2
 fi
 tag=$1

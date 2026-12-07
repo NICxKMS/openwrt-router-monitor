@@ -36,8 +36,11 @@ Manual preparation from a clean checkout of the exact merged tip:
 
 1. Verify the newly installed firmware's exact package architecture,
    ABI, feed identity, SDK and dependencies. Do not reuse the old
-   firmware compatibility qualification. Build both matching APKs with
-   scripts/build-monitor-apks.sh in a new private output directory.
+   firmware compatibility qualification. Build both matching APKs using the canonical firmware-native
+   supplemental builder via `scripts/build-monitor-apks.sh` with the exact
+   firmware SDK **archive directory** and pinned firmware channel/tag,
+   signing identity and apk3 tool. Do not run standalone SDK make targets or
+   clean cached native dependencies. Write to a new private output directory.
    Obtain separate firmware-trusted signing approval, independently
    verify both signatures and signed static payloads, the exact LuCI
    dependency and the rollback pair. No test-key APK is installable.
