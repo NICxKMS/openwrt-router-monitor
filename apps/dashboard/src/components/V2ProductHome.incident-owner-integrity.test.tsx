@@ -52,3 +52,24 @@ it('accepts owner-verified valid leap-day offset with microseconds and preserves
  expect(inspect).toHaveBeenCalledWith(id);
  expect(mock.select).toHaveBeenCalledWith('device_id,id,metric,opened_at,resolved_at');
 });
+
+it('prevents stale Home Inspect navigation while the accepted owner incident read refreshes or fails, then restores it on verified recovery',async()=>{
+ let release:(v:{data:typeof valid[]|null,error:{message:string}|null})=>void=()=>{};
+ const pending=new Promise<{data:typeof valid[]|null,error:{message:string}|null}>(resolve=>{release=resolve;});
+ mock.read.mockResolvedValueOnce({data:[valid],error:null}).mockReturnValueOnce(pending).mockResolvedValueOnce({data:[valid],error:null});
+ const inspect=vi.fn(),o=fixture(),props={id:device,overview:o,current:true,go:vi.fn(),incidentsLoaded:true,onLoadIncidents:vi.fn(),onInspectIncident:inspect};
+ const {rerender}=render(<V2ProductHome {...props} manual={0}/>);
+ const inspectButton=await screen.findByRole('button',{name:'Inspect incident'});
+ expect((inspectButton as HTMLButtonElement).disabled).toBe(false);
+ rerender(<V2ProductHome {...props} manual={1}/>);
+ await screen.findByText(/Refreshing recent incidents/);
+ expect((inspectButton as HTMLButtonElement).disabled).toBe(true);
+ fireEvent.click(inspectButton);expect(inspect).not.toHaveBeenCalled();
+ release({data:null,error:{message:'Owner incident readback failed'}});
+ await screen.findByText(/Could not refresh recent incidents/);
+ expect((inspectButton as HTMLButtonElement).disabled).toBe(true);
+ fireEvent.click(inspectButton);expect(inspect).not.toHaveBeenCalled();
+ rerender(<V2ProductHome {...props} manual={2}/>);
+ await waitFor(()=>expect((inspectButton as HTMLButtonElement).disabled).toBe(false));
+ fireEvent.click(inspectButton);expect(inspect).toHaveBeenCalledTimes(1);expect(inspect).toHaveBeenCalledWith(id);
+});
