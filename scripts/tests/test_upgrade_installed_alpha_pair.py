@@ -170,6 +170,30 @@ class UpgradePlan(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.strict_apk_router_command(pair,mode="rollback" if mode=="target" else "target")
 
+class RouterSymlinkPreflight(unittest.TestCase):
+    def test_busybox_safe_symlink_gate_fails_closed_for_links_and_find_errors(self):
+        # Extract the verbatim command from the actual preflight rather than
+        # testing a second independently authored implementation.
+        source = SCRIPT.read_text()
+        self.assertNotIn("-print -quit", source)
+        marker = 'links=$(find /etc/nicx-telemetry /tmp/nicx-telemetry -type l -print 2>/dev/null) || exit 1'
+        self.assertEqual(source.count(marker),1)
+        snippet = marker + '\ntest -z "$links"'
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            cred=base/"credentials"; spool=base/"spool"
+            cred.mkdir();spool.mkdir()
+            def check():
+                sample=snippet.replace('/etc/nicx-telemetry',str(cred)).replace('/tmp/nicx-telemetry',str(spool))
+                return subprocess.run(['/bin/sh','-c',sample],capture_output=True,timeout=5)
+            self.assertEqual(check().returncode,0)
+            (spool/'evil').symlink_to('/etc/shadow')
+            self.assertNotEqual(check().returncode,0)
+            (spool/'evil').unlink()
+            spool.rmdir()
+            # find failing with no stdout must NOT become a false safe result.
+            self.assertNotEqual(check().returncode,0)
+
 class SourceGateArguments(unittest.TestCase):
     def test_github_run_id_is_a_canonical_string_passed_to_ci_gate(self):
         from types import SimpleNamespace

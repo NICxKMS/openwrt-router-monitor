@@ -241,7 +241,10 @@ test "$(uci -q get nicx-telemetry.main.protocol_version)" = 2
 test "$(uci -q get nicx-telemetry.main.endpoint)" = https://beta.router.nicx.me
 uci -q get nicx-telemetry.main.device_id | grep -Eq '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 case "$(uci -q get nicx-telemetry.main.enabled)" in 0|1) ;; *) exit 1;; esac
-test -z "$(find /etc/nicx-telemetry /tmp/nicx-telemetry -type l -print -quit)"
+# BusyBox find does not implement -quit. The find exit status MUST be
+# checked, not swallowed by a zero-length command substitution on failure.
+links=$(find /etc/nicx-telemetry /tmp/nicx-telemetry -type l -print 2>/dev/null) || exit 1
+test -z "$links"
 printf 'SAFE\n'
 '''
     if shell_remote(remote, ssh, ["sh", "-c", preflight]) != "SAFE":
