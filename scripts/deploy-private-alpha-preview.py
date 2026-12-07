@@ -60,7 +60,7 @@ def safe_config(preview, config: dict) -> str:
     return origin
 
 
-def check_built_bytes(dashboard: Path, worker: Path, public_key: str, preview) -> dict:
+def check_built_bytes(dashboard: Path, worker: Path, public_key: str, preview, manifest: dict) -> dict:
     if not (dashboard / "index.html").is_file() or not worker.is_file():
         raise ValueError("Missing built Preview assets/Worker")
     members = [p for p in sorted(dashboard.rglob("*")) if p.is_file()]
@@ -90,27 +90,42 @@ def check_built_bytes(dashboard: Path, worker: Path, public_key: str, preview) -
     entry = "dashboard/" + references[0].decode("ascii")
     if entry not in result:
         raise ValueError("Built dashboard script was not included in attested assets")
-    # Vite's static, dynamic and preload dependency references are emitted as
-    # quoted assets/... or ./... hashed JS tokens. Follow only chunks reachable
-    # from the actual HTML entrypoint, not unrelated files in the output dir.
-    reachable = []
-    queue = [references[0].decode("ascii")]
+    # Vite's own build manifest is the authoritative module import graph.
+    # Do not infer reachable imports from arbitrary JS strings: an unused
+    # "assets/decoy.js" literal can otherwise certify forged Beta bindings.
+    if not isinstance(manifest, dict) or not 0 < len(manifest) <= MAX_BUILD_FILES:
+        raise ValueError("Missing bounded Vite build manifest")
+    entries = [(k, v) for k, v in manifest.items()
+               if isinstance(v, dict) and v.get("isEntry") is True]
+    if (len(entries) != 1 or entries[0][1].get("file")
+            != references[0].decode("ascii")):
+        raise ValueError("HTML entrypoint disagrees with Vite manifest")
     visited = set()
+    queue = [entries[0][0]]
+    reachable = []
     while queue:
         name = queue.pop()
         if name in visited:
             continue
-        data = scripts.get(name)
-        if data is None or len(visited) >= MAX_BUILD_FILES:
-            raise ValueError("Browser entrypoint import graph is incomplete")
+        row = manifest.get(name)
+        if not isinstance(row, dict) or len(visited) >= MAX_BUILD_FILES:
+            raise ValueError("Vite import graph has an invalid node")
+        path = row.get("file")
+        if (not isinstance(path, str)
+                or not re.fullmatch(r"assets/[A-Za-z0-9_-]+\.js", path)
+                or path not in scripts):
+            raise ValueError("Vite imported chunk is absent or unsafe")
         visited.add(name)
-        reachable.append(data)
-        for candidate in re.findall(rb'(?:assets/|\./)([A-Za-z0-9_-]+\.js)', data):
-            dependency = "assets/" + candidate.decode("ascii")
-            if dependency not in scripts:
-                raise ValueError("Browser dependency is missing from built assets")
-            if dependency not in visited:
-                queue.append(dependency)
+        reachable.append(scripts[path])
+        for field in ("imports", "dynamicImports"):
+            dependencies = row.get(field, [])
+            if not isinstance(dependencies, list):
+                raise ValueError("Malformed Vite import list")
+            for dependency in dependencies:
+                if not isinstance(dependency, str) or dependency not in manifest:
+                    raise ValueError("Missing Vite import metadata")
+                if dependency not in visited:
+                    queue.append(dependency)
     exposed = b"".join(reachable)
     if (public_key.encode() not in exposed
             or preview.PREVIEW_DATABASE.encode() not in exposed):
@@ -177,15 +192,27 @@ def main() -> int:
         env = bundle.build_environment(work, preview.PREVIEW_DATABASE, key, "alpha")
         dashboard, worker = work / "dashboard", work / "worker"
         subprocess.run(["pnpm", "--filter", "@nicx/dashboard", "build",
-                        "--outDir", str(dashboard)],
+                        "--outDir", str(dashboard), "--manifest"],
                        cwd=ROOT, env=env, check=True, timeout=300)
+        manifest_path = dashboard / ".vite/manifest.json"
+        if (not manifest_path.is_file() or manifest_path.is_symlink()
+                or manifest_path.stat().st_size > 512_000):
+            raise ValueError("Vite did not produce an exact bounded build manifest")
+        manifest_bytes = manifest_path.read_bytes()
+        manifest = json.loads(manifest_bytes)
+        manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+        # The manifest drives verification only; never publish internal source
+        # input paths as browser assets or let it change the Worker dry-run.
+        manifest_path.unlink()
+        manifest_path.parent.rmdir()
         subprocess.run(["pnpm", "--filter", "@nicx/worker", "exec", "wrangler",
                         "versions", "upload", "--config", str(config_path),
                         "--dry-run", "--outdir", str(worker), "--assets", str(dashboard)],
                        cwd=ROOT, env=env, check=True, timeout=180)
         compiled = worker / "index.js"
         bundle.check_local_preview(work, compiled, dashboard, config, env)
-        evidence = check_built_bytes(dashboard, compiled, key, preview)
+        evidence = check_built_bytes(dashboard, compiled, key, preview, manifest)
+        evidence["vite_manifest_sha256"] = manifest_sha256
         built_worker = work / "worker.js"
         if (hashlib.sha256(built_worker.read_bytes()).hexdigest()
                 != evidence["worker_sha256"]):

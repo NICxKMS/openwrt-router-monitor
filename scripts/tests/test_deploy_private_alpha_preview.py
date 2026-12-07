@@ -55,10 +55,14 @@ class PreviewDeploymentSafety(unittest.TestCase):
                                               '<script type="module" crossorigin src="/assets/'+name+'"></script>')
         return dashboard,worker
 
+    def manifest(self, **entry):
+        return {"index.html": {"file": "assets/index-Aa0Bb1.js",
+                                "isEntry": True, **entry}}
+
     def test_real_html_exact_entrypoint_and_byte_hashes(self):
         preview=operator.load("preview_config_test","preview-config.py")
         dash,worker=self.make_dist()
-        report=operator.check_built_bytes(dash,worker,self.key,preview)
+        report=operator.check_built_bytes(dash,worker,self.key,preview,self.manifest())
         self.assertEqual(report["main_js_path"],"/assets/index-Aa0Bb1.js")
         self.assertEqual(len(report["main_js_sha256"]),64)
         self.assertEqual(report["worker_sha256"],report["asset_sha256"]["worker.js"])
@@ -75,17 +79,17 @@ class PreviewDeploymentSafety(unittest.TestCase):
                        "const x='sb_publishable_OLD_BETA_MISMATCH'"):
             (dash/"assets/index-Aa0Bb1.js").write_text(marker)
             with self.subTest(marker=marker[:25]),self.assertRaises(ValueError):
-                operator.check_built_bytes(dash,worker,self.key,preview)
+                operator.check_built_bytes(dash,worker,self.key,preview,self.manifest())
         (dash/"assets/index-Aa0Bb1.js").write_text(
             "const x='"+self.key+"', url='"+preview.PREVIEW_DATABASE+"';")
         (dash/"index.html").write_text('<script src="/assets/missing.js"></script>')
         with self.assertRaises(ValueError):
-            operator.check_built_bytes(dash,worker,self.key,preview)
+            operator.check_built_bytes(dash,worker,self.key,preview,self.manifest())
         (dash/"index.html").write_text(
             '<script src="/assets/index-Aa0Bb1.js"></script>'+
             '<script src="/assets/index-Aa0Bb1.js"></script>')
         with self.assertRaises(ValueError):
-            operator.check_built_bytes(dash,worker,self.key,preview)
+            operator.check_built_bytes(dash,worker,self.key,preview,self.manifest())
 
     def test_unreachable_decoy_does_not_attest_browser_key_or_beta(self):
         preview=operator.load("preview_config_test","preview-config.py")
@@ -95,16 +99,27 @@ class PreviewDeploymentSafety(unittest.TestCase):
         real="const key='"+self.key+"', url='"+preview.PREVIEW_DATABASE+"';"
         decoy.write_text(real)
         with self.assertRaises(ValueError):
-            operator.check_built_bytes(dashboard,worker,self.key,preview)
-        # Only the imported graph from the actual HTML entrypoint counts.
-        (dashboard/"assets/index-Aa0Bb1.js").write_text('import "./real-Aa123456.js";')
+            operator.check_built_bytes(dashboard,worker,self.key,preview,self.manifest())
+        # A textual path in an unexecuted JS string is NOT a real import.
+        # Vite's manifest is the authoritative static/dynamic import graph.
+        (dashboard/"assets/index-Aa0Bb1.js").write_text(
+            'const neverImported="./decoy-Aa123456.js";')
+        with self.assertRaises(ValueError):
+            operator.check_built_bytes(dashboard,worker,self.key,preview,self.manifest())
+        (dashboard/"assets/index-Aa0Bb1.js").write_text(
+            'const marker="./real-Aa123456.js"; import("./real-Aa123456.js");')
         browser.write_text(real)
-        proof=operator.check_built_bytes(dashboard,worker,self.key,preview)
+        imported=self.manifest(dynamicImports=["src/real.ts"])
+        imported["src/real.ts"]={"file":"assets/real-Aa123456.js"}
+        proof=operator.check_built_bytes(dashboard,worker,self.key,preview,imported)
         self.assertEqual(proof["main_js_path"],"/assets/index-Aa0Bb1.js")
+        with self.assertRaises(ValueError):
+            operator.check_built_bytes(dashboard,worker,self.key,preview,
+                                       self.manifest(dynamicImports=["missing_import"]))
         # Even unreachable assets cannot carry Production destinations.
         decoy.write_text(real+"const bad='"+preview.PRODUCTION_DATABASE+"';")
         with self.assertRaises(ValueError):
-            operator.check_built_bytes(dashboard,worker,self.key,preview)
+            operator.check_built_bytes(dashboard,worker,self.key,preview,imported)
 
     def test_security_guard_word_alone_is_not_an_embedded_secret(self):
         # Browser code is allowed to reject strings beginning sb_secret_.
@@ -113,11 +128,11 @@ class PreviewDeploymentSafety(unittest.TestCase):
         marker=("const project='"+preview.PREVIEW_DATABASE+"',key='"+self.key+
                 "',guard='sb_secret_';")
         dash,worker=self.make_dist(marker=marker)
-        self.assertEqual(operator.check_built_bytes(dash,worker,self.key,preview)["asset_count"],3)
+        self.assertEqual(operator.check_built_bytes(dash,worker,self.key,preview,self.manifest())["asset_count"],3)
         (dash/"assets/index-Aa0Bb1.js").write_text(marker+
               "const leaked='sb_secret_"+"Y"*32+"';")
         with self.assertRaises(ValueError):
-            operator.check_built_bytes(dash,worker,self.key,preview)
+            operator.check_built_bytes(dash,worker,self.key,preview,self.manifest())
 
     def test_no_production_routes_triggers_or_environment_in_generated_config(self):
         preview=operator.load("preview_config_test","preview-config.py")
