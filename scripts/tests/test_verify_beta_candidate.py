@@ -324,6 +324,46 @@ class LocalBetaCandidateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Incomplete"):
             check()
 
+    def test_luci_public_directory_permissions_are_traversable(self):
+        # Signed APK3 copies package directory metadata, not just file modes.
+        # A 0700 public ancestor can prevent uhttpd/rpcd from traversing JS,
+        # CSS, menu and ACL even while all four leaf files remain 0644.
+        root = self.payload_fixture("luci-app-nicx-telemetry")
+        check = lambda: candidate.check_payload(
+            root, "luci-app-nicx-telemetry", self.commit, "2.0.0_beta1-r1")
+        public_dirs = (
+            "www", "www/luci-static", "www/luci-static/resources",
+            "www/luci-static/resources/view", "usr", "usr/share",
+            "usr/share/luci", "usr/share/luci/menu.d", "usr/share/rpcd",
+            "usr/share/rpcd/acl.d")
+        for rel in public_dirs:
+            (root / rel).chmod(0o755)
+        check()
+        for rel in public_dirs:
+            path = root / rel
+            with self.subTest(public_directory=rel):
+                path.chmod(0o700)
+                try:
+                    with self.assertRaisesRegex(ValueError, "public LuCI directory"):
+                        check()
+                finally:
+                    path.chmod(0o755)
+                check()
+        # A public ancestor with group-write permission is equally unsafe.
+        public = root / "www/luci-static/resources/view"
+        public.chmod(0o775)
+        try:
+            with self.assertRaisesRegex(ValueError, "public LuCI directory"):
+                check()
+        finally:
+            public.chmod(0o755)
+        check()
+        # This check must not make the credential directory public.
+        private = self.payload_fixture("nicx-telemetry")
+        candidate.check_payload(private, "nicx-telemetry", self.commit,
+                                "2.0.0_beta1-r1")
+        self.assertEqual((private / "etc/nicx-telemetry").stat().st_mode & 0o777, 0o700)
+
     def apk_build_fixture(self):
         build = self.root / "original-apk-build"
         build.mkdir()

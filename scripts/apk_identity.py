@@ -40,6 +40,14 @@ LUCI_STATIC = {
     "usr/share/rpcd/acl.d/luci-app-nicx-telemetry.json": 0o644,
 }
 
+# These are real public APK directory entries, not just scratch-file modes.
+# Firmware-native LuCI copies parent metadata; a 0700 signed directory can
+# hide a 0644 JS/CSS/menu/ACL asset from non-root uhttpd or rpcd. Exclude
+# lib/apk metadata and the native private credential directory deliberately.
+LUCI_PUBLIC_DIRS = frozenset(
+    str(parent) for name in LUCI_STATIC for parent in Path(name).parents
+    if str(parent) != ".")
+
 
 def check_payload(root, package, commit, version):
     """Check an already signature-verified, privately extracted APK.
@@ -79,6 +87,10 @@ def check_payload(root, package, commit, version):
                 raise ValueError("Unexpected local candidate payload directory")
             if str(path.relative_to(root)) == "etc/nicx-telemetry" and stat.S_IMODE(path.lstat().st_mode) != 0o700:
                 raise ValueError("Unsafe local candidate credential directory mode")
+            if (package == "luci-app-nicx-telemetry"
+                    and str(path.relative_to(root)) in LUCI_PUBLIC_DIRS
+                    and stat.S_IMODE(path.lstat().st_mode) != 0o755):
+                raise ValueError("Unsafe local candidate public LuCI directory mode")
         for name in files:
             path = here / name
             rel = str(path.relative_to(root))
