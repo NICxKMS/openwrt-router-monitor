@@ -11,6 +11,17 @@ it('renders attributed loss separately from misses and server rejections',()=>{
  expect(screen.getByText('Not reported')).toBeTruthy();
  expect(screen.getByText(/not counts for the selected billing period/)).toBeTruthy();
 });
+it('explains actual rejected per-item receipts without implying an HTTP failure or successful storage',()=>{
+ const {rerender}=render(<V2Coverage detail={detail} labels={{traffic:'WAN traffic'}}/>);
+ expect(screen.getByText(/Rejected items were not stored/)).toBeTruthy();
+ expect(screen.getByText(/HTTP 200 can include rejected per-item outcomes/)).toBeTruthy();
+ expect(screen.getByText(/does not identify rejection reasons or establish a current outage/)).toBeTruthy();
+ expect(within(screen.getByText('Rejected observations').parentElement!).getByText('4',{exact:true})).toBeTruthy();
+ rerender(<V2Coverage detail={{...detail,coverage:{version:1,streams:{traffic:[2,1,3,0,0,1]}},server_rejected_count:0}}/>);
+ expect(screen.queryByText(/Rejected items were not stored/)).toBeNull();
+ expect(screen.queryByText(/all measurements were delivered|no observations were lost/i)).toBeNull();
+});
+
 it('distinguishes old or invalid snapshots from zero reported losses',()=>{
  const {rerender}=render(<V2Coverage detail={{local_loss_count:0}}/>);
  expect(screen.getByText(/unavailable in this snapshot/)).toBeTruthy();
