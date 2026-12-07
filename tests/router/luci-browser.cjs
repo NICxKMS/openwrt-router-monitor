@@ -70,7 +70,9 @@ async function main(){
    const uci={get:(_c,_s,k)=>saved[k],set:(_c,_s,k,v)=>saved[k]=v,load:()=>Promise.resolve(),changes:()=>Promise.resolve(window.fixture.changes||{})};
    let modal;
    const ui={showModal:(title,children)=>{modal=E('dialog',{},[E('h3',{},title),...children]);document.body.append(modal);modal.showModal();},hideModal:()=>{modal?.remove();}};
-   const poll={add:fn=>window.fixture.poll=fn};
+   // Stock LuCI invokes a newly registered poll callback immediately.
+   // Model that eager first tick, including its synchronous render-time path.
+   const poll={add:fn=>{window.fixture.poll=fn;return fn();}};
    const view=new Function('view','form','rpc','ui','poll','uci','E','_','L',source)({extend:x=>x},{Map},rpc,ui,poll,uci,E,s=>s,{resource:()=>'',hasViewPermission:()=>!window.fixture.readOnly});
    window.fixture.render=async()=>{document.getElementById('maincontent').replaceChildren(await view.render(await view.load()));};
    await window.fixture.render();
