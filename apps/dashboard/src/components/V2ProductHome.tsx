@@ -111,16 +111,41 @@ const incidentNames:Record<string,string>={cpu:'CPU utilization',memory:'Memory 
 // A device-scoped filter does not authenticate an ill-shaped HTTP200 owner
 // result. Never turn an impossible date, other-device row, or fake incident ID
 // into a clickable Open/Closed incident.
-const incidentIdPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const incidentIdPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+// PostgreSQL timestamptz has microsecond precision. Date.parse alone truncates
+// microseconds, which can invert two valid incidents in the SAME millisecond.
+// This helper is used only after validOffsetInstant rejects invalid dates.
+function ownerIncidentMicros(value:string):bigint{
+ const fractional=/\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/.exec(value)?.[1]??'';
+ return BigInt(Date.parse(value))*1000n+BigInt(fractional.padEnd(6,'0').slice(3,6)||'0');
+}
+function incidentOrder(a:{id:string;opened_at:string;resolved_at:string|null},b:{id:string;opened_at:string;resolved_at:string|null}):number{
+ // Supabase SQL: resolved_at DESC NULLS FIRST, opened_at DESC, id ASC.
+ if((a.resolved_at===null)!==(b.resolved_at===null))return a.resolved_at===null?-1:1;
+ if(a.resolved_at!==null&&b.resolved_at!==null){
+  const x=ownerIncidentMicros(a.resolved_at),y=ownerIncidentMicros(b.resolved_at);
+  if(x!==y)return x>y?-1:1;
+ }
+ const x=ownerIncidentMicros(a.opened_at),y=ownerIncidentMicros(b.opened_at);
+ return x!==y?(x>y?-1:1):(a.id<b.id?-1:a.id>b.id?1:0);
+}
 function verifiedIncidentPreview(value:unknown,device:string):value is {device_id:string;id:string;metric:string;opened_at:string;resolved_at:string|null}{
  if(!value||typeof value!=='object')return false;
  const row=value as Record<string,unknown>;
+ const openedAt=row.opened_at,resolvedAt=row.resolved_at;
+ if(!validOffsetInstant(openedAt))return false;
+ if(resolvedAt!==null&&!validOffsetInstant(resolvedAt))return false;
+ // SQL outputs at most six fractional digits; accepting greater precision
+ // would give the UI a different ordering than the actual owner database.
+ const precision=(v:string)=>!/\.\d{7,}(?:Z|[+-]\d{2}:\d{2})$/.test(v);
+ if(!precision(openedAt)||(resolvedAt!==null&&!precision(resolvedAt)))return false;
  return row.device_id===device&&typeof row.id==='string'&&incidentIdPattern.test(row.id)&&
-  alertMetricSchema.safeParse(row.metric).success&&validOffsetInstant(row.opened_at)&&
-  (row.resolved_at===null||(validOffsetInstant(row.resolved_at)&&Date.parse(row.resolved_at)>=Date.parse(row.opened_at)));
+  alertMetricSchema.safeParse(row.metric).success&&
+  (resolvedAt===null||ownerIncidentMicros(resolvedAt)>=ownerIncidentMicros(openedAt));
 }
 function RecentIncidents({id,go,manual,onInspectIncident}:{id:string;go:NavigateProduct;manual:number;onInspectIncident:(incident:string)=>void}){
- const when=useDisplayTime(),q=useV2Query(async signal=>{const r=await db!.schema('monitor_v2').from('alert_incidents').select('device_id,id,metric,opened_at,resolved_at').eq('device_id',id).order('resolved_at',{ascending:false,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(5).abortSignal(signal);if(r.error)return {data:null,error:r.error};if(!Array.isArray(r.data)||r.data.length>5||!r.data.every(a=>verifiedIncidentPreview(a,id))||new Set(r.data.map(a=>a.id)).size!==r.data.length)throw Error('Incident preview readback was not verified');return {data:r.data,error:null};},[id],[manual]);
+ const when=useDisplayTime(),q=useV2Query(async signal=>{const r=await db!.schema('monitor_v2').from('alert_incidents').select('device_id,id,metric,opened_at,resolved_at').eq('device_id',id).order('resolved_at',{ascending:false,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(5).abortSignal(signal);if(r.error)return {data:null,error:r.error};if(!Array.isArray(r.data)||r.data.length>5||!r.data.every(a=>verifiedIncidentPreview(a,id))||new Set(r.data.map(a=>a.id)).size!==r.data.length||
+  r.data.some((a,i)=>i>0&&incidentOrder(r.data[i-1],a)>0))throw Error('Incident preview readback was not verified');return {data:r.data,error:null};},[id],[manual]);
  return <QueryState {...q} subject="recent incidents">{q.data&&<><p className="small muted">Up to five returned incidents, open first · Read {when(q.refreshedAt)}</p>{q.data.length?q.data.map(a=><div className="product-event" data-open={!a.resolved_at||undefined} key={a.id}><strong>{incidentNames[a.metric]??a.metric.replaceAll('_',' ')}</strong><span>{a.resolved_at?'Closed':'Open'} · Opened {when(a.opened_at)}</span>{a.metric==='billing_quota'&&<p className="small muted">Incident billing period and policy not supplied in this preview. The current ledger is independent recorded evidence.</p>}<Button variant="ghost" onClick={()=>onInspectIncident(a.id)}>Inspect incident</Button></div>):<p>No incidents returned. This does not prove nothing happened.</p>}</>}<Button onClick={()=>go({page:'Activity',section:'incidents'})}>Open incident activity</Button></QueryState>;
 }
 export default function V2ProductHome({id,overview,current,manual,go,incidentsLoaded,onLoadIncidents,onInspectIncident}:{id:string;overview:Overview;current:boolean;manual:number;go:NavigateProduct;incidentsLoaded:boolean;onLoadIncidents:()=>void;onInspectIncident:(incident:string)=>void}){
