@@ -15,6 +15,13 @@ type RecordValue=Record<string,unknown>;
 type Snapshot={unregistered:true}|{active_producer:string;state_revision:string;revision:string;retention_epoch:string};
 export type ExportState={id:string;device:string;section:number;cursor:string[]|null;snapshot:Snapshot|null;counts:Partial<Record<ExportSection,number>>;part:number};
 const object=(x:unknown):x is RecordValue=>!!x&&typeof x==='object'&&!Array.isArray(x);
+// SQL device_export_page returns a fixed 10-field owner projection. A
+// malformed HTTP200 may otherwise be exported as a verified manifest/part.
+const resetKeys=['device_id','section','snapshot','reset_required'] as const;
+const pageKeys=['device_id','section','snapshot','reset_required','observed_at','rows','next','has_more','numeric_encoding','consistency'] as const;
+const sqlNumericEncoding='top-level SQL numbers are decimal strings; nested wire JSON preserves its original encoding';
+const sqlConsistency='telemetry revision guarded; mutable control rows observed per page; not a database backup';
+
 const decimal=(x:unknown):x is string=>typeof x==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(x)&&BigInt(x)<=9223372036854775807n;
 function validSnapshot(x:unknown):x is Snapshot{
  return object(x)&&((Object.keys(x).length===1&&x.unregistered===true)||(Object.keys(x).length===4&&decimal(x.active_producer)&&x.active_producer!=='0'&&decimal(x.state_revision)&&decimal(x.revision)&&decimal(x.retention_epoch)));
@@ -25,7 +32,14 @@ export const beginDeviceExport=(device:string):ExportState=>({id:crypto.randomUU
 type Page={snapshot:Snapshot;rows:RecordValue[];next:string[]|null;observed_at:string};
 function pageValue(value:unknown,state:ExportState):Page{
  if(!object(value)||value.device_id!==state.device||value.section!==exportSections[state.section][0]||!validSnapshot(value.snapshot))throw new Error('Unexpected device export response.');
- if(value.reset_required===true||state.snapshot&&!sameSnapshot(state.snapshot,value.snapshot))throw new Error('Telemetry changed during export. Discard incomplete parts and restart after stopping uploads, or try a shorter export.');
+ // SQL intentionally projects only these four fields when a prior export
+ // snapshot no longer matches. It is not a successful ten-field data page.
+ if(value.reset_required===true){
+  if(Object.keys(value).length!==resetKeys.length||resetKeys.some(key=>!Object.hasOwn(value,key)))throw new Error('Invalid export reset response.');
+  throw new Error('Telemetry changed during export. Discard incomplete parts and restart after stopping uploads, or try a shorter export.');
+ }
+ if(Object.keys(value).length!==pageKeys.length||pageKeys.some(key=>!Object.hasOwn(value,key))||value.numeric_encoding!==sqlNumericEncoding||value.consistency!==sqlConsistency)throw new Error('Unexpected device export response.');
+ if(state.snapshot&&!sameSnapshot(state.snapshot,value.snapshot))throw new Error('Telemetry changed during export. Discard incomplete parts and restart after stopping uploads, or try a shorter export.');
  if(value.reset_required!==false||!Array.isArray(value.rows)||value.rows.length>100||value.rows.some(x=>!object(x))||!validOffsetInstant(value.observed_at)||typeof value.has_more!=='boolean')throw new Error('Invalid export page.');
  const next=value.next;
  if(value.has_more?(!Array.isArray(next)||!next.length||next.length>5||next.some(x=>typeof x!=='string'||!x.length||x.length>128)||!value.rows.length||equalCursor(next,state.cursor)):next!==null)throw new Error('Invalid export continuation.');
