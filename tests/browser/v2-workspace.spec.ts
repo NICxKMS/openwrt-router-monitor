@@ -309,15 +309,17 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page,b
    expect(r.headers()[r.method()==='POST'?'content-profile':'accept-profile']).toBe('monitor_v2');
    if(path.endsWith('/devices')){const p=new URL(r.url()).searchParams;data=p.get('id')?(erased?null:{id:device}):erased?[]:[{id:device,name:routerName},...(showOther?[{id:otherDevice,name:'Other fixture router'}]:[])];}
    else if(path.endsWith('/client_names')){
-    expect(new URL(r.url()).searchParams.get('device_id')).toBe('eq.'+device);
-    data=clientName===null?[]:[{client_id:clientId,name:clientName}];
+    const params=new URL(r.url()).searchParams;
+    expect(params.get('device_id')).toBe('eq.'+device);
+    expect(params.get('select')).toBe('device_id,client_id,name');
+    data=clientName===null?[]:[{device_id:device,client_id:clientId,name:clientName}];
    }
    else if(path.endsWith('/device_live')){
     const params=new URL(r.url()).searchParams;
-    if(params.get('select')==='commit_revision::text,retention_epoch::text'){
+    if(params.get('select')==='device_id,commit_revision::text,retention_epoch::text'){
      expect(params.get('device_id')).toBe('eq.'+device);
      snapshotReads++;
-     data={commit_revision:'9007199254740995',retention_epoch:compareEpoch};
+     data={device_id:device,commit_revision:'9007199254740995',retention_epoch:compareEpoch};
      if(expireComparison){compareEpoch='8';expireComparison=false;}
     }else throw new Error('Unexpected device_live read');
    }
@@ -346,12 +348,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page,b
     const p=new URL(r.url()).searchParams;
     expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('kind')).toBe('eq.inventory');expect(p.get('limit')).toBe('31');
     inventoryReads++;
-    data=[{boot_id:bootB,version:'fixture-v2',revision:'r2',kernel:'6.18',agent_version:'2',source_commit:null},{boot_id:bootA,version:'fixture-v1',revision:'r1',kernel:'6.18',agent_version:'2',source_commit:null}];
+    data=[{device_id:device,boot_id:bootB,version:'fixture-v2',revision:'r2',kernel:'6.18',agent_version:'2',source_commit:null},{device_id:device,boot_id:bootA,version:'fixture-v1',revision:'r1',kernel:'6.18',agent_version:'2',source_commit:null}];
    }
    else if(path.endsWith('/producers')){
     const p=new URL(r.url()).searchParams;
-    expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('select')).toBe('id::text');expect(p.get('limit')).toBe('65');
-    data=[{id:p.get('boot_id')==='eq.'+bootA?producerA:producerB}];
+    expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('select')).toBe('device_id,boot_id,id::text');expect(p.get('limit')).toBe('65');
+    data=[{device_id:device,boot_id:p.get('boot_id')!.slice(3),id:p.get('boot_id')==='eq.'+bootA?producerA:producerB}];
    }
    else if(path.endsWith('/observations')){
     const p=new URL(r.url()).searchParams;compareReads++;
