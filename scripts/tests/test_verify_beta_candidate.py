@@ -240,6 +240,13 @@ class LocalBetaCandidateTest(unittest.TestCase):
                 data = b"synthetic"
             path.write_bytes(data)
             path.chmod(mode)
+        # Build fixture public LuCI tree with installable directory modes
+        # independent of the test runner's umask (CI may use 0077).
+        if package == "luci-app-nicx-telemetry":
+            for filename in candidate.LUCI_STATIC:
+                for rel in Path(filename).parents:
+                    if str(rel) != ".":
+                        (root / rel).chmod(0o755)
         metadata = root / "lib/apk/packages" / package
         listing = [rel for rel in modes if not rel.startswith("lib/apk/packages/")]
         metadata.with_suffix(".list").write_text("".join("/"+rel+"\n" for rel in sorted(listing)))
