@@ -342,25 +342,29 @@ it('keeps observed inactive CAKE autorate explicit even when literal settings an
 it('shows AdGuard service state independently of available, disabled and budget-omitted DNS aggregates',()=>{
  const base={services:{adguardhome:false},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10};
  const observed={status:'observed',queries:0,blocked_filtering:0,requested_window_s:3600,query_log_enabled:false};
- const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={{...base,adguard_stats:observed}}/>);
+ const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={{...base,adguard_stats_uptime_s:10,adguard_stats:observed}}/>);
  expect(screen.getByText('AdGuard Home: Service reported inactive; installation not established.')).toBeTruthy();
  expect(screen.getByRole('table',{name:'Aggregate DNS statistics (requested one-hour window)'})).toBeTruthy();
  rerender(<V2CollectorDetail productMode stream="services" detail={{...base,adguard_stats_omitted:'combined_byte_budget'}}/>);
  expect(screen.getByText('AdGuard Home: Service reported inactive; installation not established.')).toBeTruthy();
  expect(screen.getByText('DNS statistics omitted by payload budget.')).toBeTruthy();
- rerender(<V2CollectorDetail productMode stream="services" detail={{...base,services:{adguardhome:true},adguard_stats:{status:'disabled'}}}/>);
+ rerender(<V2CollectorDetail productMode stream="services" detail={{...base,services:{adguardhome:true},adguard_stats_uptime_s:10,adguard_stats:{status:'disabled'}}}/>);
  expect(screen.getByText('AdGuard Home: Service reported active; aggregate statistics are separate evidence.')).toBeTruthy();
  expect(screen.getByText('AdGuard Home statistics: Aggregate export disabled')).toBeTruthy();
- rerender(<V2CollectorDetail productMode stream="services" detail={{...base,services:{adguardhome:null},adguard_stats:{status:'disabled'}}}/>);
+ rerender(<V2CollectorDetail productMode stream="services" detail={{...base,services:{adguardhome:null},adguard_stats_uptime_s:10,adguard_stats:{status:'disabled'}}}/>);
  expect(screen.getByText('AdGuard Home: Service state not reported; aggregate statistics do not establish it.')).toBeTruthy();
 });
 
 it('rejects contradictory DNS budget omission combined with reported AdGuard aggregate or its source uptime',()=>{
  const base={services:{adguardhome:false},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10};
  const omitted={...base,adguard_stats_omitted:'combined_byte_budget'};
- const reported={...base,adguard_stats:{status:'disabled'}};
+ const reported={...base,adguard_stats_uptime_s:10,adguard_stats:{status:'disabled'}};
+ const statsOnly={...base,adguard_stats:{status:'disabled'}};
+ const uptimeOnly={...base,adguard_stats_uptime_s:10};
  expect(validateLocalCollectorDetail('services','partial',omitted)).toBe(true);
  expect(validateLocalCollectorDetail('services','partial',reported)).toBe(true);
+ expect(validateLocalCollectorDetail('services','partial',statsOnly)).toBe(false);
+ expect(validateLocalCollectorDetail('services','partial',uptimeOnly)).toBe(false);
  // Native core-wire emits omitted only in an else-if branch from serialized
  // adguard_stats and its source uptime. No real source can report both.
  expect(validateLocalCollectorDetail('services','partial',{...omitted,adguard_stats:{status:'disabled'}})).toBe(false);
@@ -369,7 +373,7 @@ it('rejects contradictory DNS budget omission combined with reported AdGuard agg
 
 it('shows autorate file limits separately from running service and absent DNS aggregates',()=>{
  const rate={min_kbps:10000,base_kbps:25000,max_kbps:95000};
- render(<V2CollectorDetail productMode stream="services" detail={{services:{adguardhome:true,'cake-autorate':true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,cake_autorate_config:{status:'observed',download:rate,upload:rate},adguard_stats:{status:'authentication_required'}}}/>);
+ render(<V2CollectorDetail productMode stream="services" detail={{services:{adguardhome:true,'cake-autorate':true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,cake_autorate_config:{status:'observed',download:rate,upload:rate},adguard_stats_uptime_s:10,adguard_stats:{status:'authentication_required'}}}/>);
  expect(screen.getByRole('table',{name:'Configured autorate rate limits (kbit/s)'})).toBeTruthy();
  expect(screen.getByText(/not the effective running settings/)).toBeTruthy();
  expect(screen.getByText(/Local API authentication required/)).toBeTruthy();
@@ -378,7 +382,7 @@ it('shows autorate file limits separately from running service and absent DNS ag
 it('renders opt-in controller and DNS log aggregates with evidence boundaries',()=>{
  const direction={achieved_kbps:0,controller_rate_kbps:25000,delay_count:0,average_owd_delta_us:-100};
  const sample={status:'observed',records:1,responses:{noerror:1,nxdomain:0,servfail:0,refused:0,other:0,unknown:0},cache_known:0,cache_hits:0,latency_known:1,average_processing_ms:0};
- const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={{services:{adguardhome:true,'cake-autorate':true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,cake_autorate_summary:{status:'observed',record_age_s:2,download:direction,upload:direction},cake_autorate_changes:{status:'observed',record_age_s:1,tail_attempts:2,last_requested_kbps:25000},adguard_stats:{status:'observed',queries:1,blocked_filtering:0,requested_window_s:3600,blocked_pct:0,query_log_enabled:true,query_log_sample:sample}}}/>);
+ const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={{services:{adguardhome:true,'cake-autorate':true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,cake_autorate_summary:{status:'observed',record_age_s:2,download:direction,upload:direction},cake_autorate_changes:{status:'observed',record_age_s:1,tail_attempts:2,last_requested_kbps:25000},adguard_stats_uptime_s:10,adguard_stats:{status:'observed',queries:1,blocked_filtering:0,requested_window_s:3600,blocked_pct:0,query_log_enabled:true,query_log_sample:sample}}}/>);
  expect(screen.getByRole('table',{name:'Latest controller summary (kbit/s and ms)'})).toBeTruthy();
  expect(screen.getByRole('table',{name:'Recent logged shaping attempts'})).toBeTruthy();
  expect(screen.getByRole('table',{name:'Aggregate recent query-log sample'})).toBeTruthy();
@@ -572,7 +576,7 @@ it('does not infer optional service package absence from false, missing or true 
  expect(screen.getByText('AdGuard Home: Service reported active; aggregate statistics not reported.')).toBeTruthy();
  expect(screen.getByText('CAKE autorate: Service reported active; controller data not reported.')).toBeTruthy();
  expect(screen.getByText('HTTPS DNS proxy: Service state not established.')).toBeTruthy();
- rerender(<V2CollectorDetail stream="services" detail={{...base,services:{},adguard_stats:{status:'disabled'}}} productMode/>);
+ rerender(<V2CollectorDetail stream="services" detail={{...base,services:{},adguard_stats_uptime_s:10,adguard_stats:{status:'disabled'}}} productMode/>);
  expect(screen.getByText('AdGuard Home statistics: Aggregate export disabled')).toBeTruthy();
  expect(screen.queryByText(/not installed/i)).toBeNull();
 });
@@ -625,7 +629,7 @@ it('keeps exact large numeric and string counters as unbroken table tokens',()=>
 
 it('distinguishes omitted controller evidence, no recent record, and inapplicable DNS metrics',()=>{
  const base={source_uptime_s:10,services:{'cake-autorate':true,adguardhome:true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'}};
- const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={{...base,cake_autorate_changes:{status:'no_recent_record'},adguard_stats:{status:'observed',queries:0,blocked_filtering:0,requested_window_s:3600,query_log_enabled:false}}}/>);
+ const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={{...base,cake_autorate_changes:{status:'no_recent_record'},adguard_stats_uptime_s:10,adguard_stats:{status:'observed',queries:0,blocked_filtering:0,requested_window_s:3600,query_log_enabled:false}}}/>);
  expect(screen.getByText('Controller configuration not reported; reason unknown.')).toBeTruthy();
  expect(screen.getByText('Controller summary not reported; reason unknown.')).toBeTruthy();
  expect(screen.getByText('No recent shaping attempt record.')).toBeTruthy();
@@ -634,7 +638,7 @@ it('distinguishes omitted controller evidence, no recent record, and inapplicabl
  const stats=within(screen.getByRole('table',{name:'Aggregate DNS statistics (requested one-hour window)'}));
  expect(within(stats.getByRole('row',{name:'Queries 0'})).getByText('0')).toBeTruthy();
  expect(stats.getAllByText('Not applicable (no queries)')).toHaveLength(2);
- rerender(<V2CollectorDetail productMode stream="services" detail={{...base,cake_autorate_summary:{status:'no_recent_record'},adguard_stats:{status:'observed',queries:3,blocked_filtering:0,requested_window_s:3600,protection:{safe_browsing:0}}}}/>);
+ rerender(<V2CollectorDetail productMode stream="services" detail={{...base,cake_autorate_summary:{status:'no_recent_record'},adguard_stats_uptime_s:10,adguard_stats:{status:'observed',queries:3,blocked_filtering:0,requested_window_s:3600,protection:{safe_browsing:0}}}}/>);
  expect(screen.getByText('No recent controller summary.')).toBeTruthy();
  expect(screen.getByText('Shaping attempt records not reported; reason unknown.')).toBeTruthy();
  const protection=within(screen.getByRole('table',{name:'Additional protection counts (requested one-hour window)'}));

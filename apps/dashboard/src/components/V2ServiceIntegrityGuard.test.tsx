@@ -56,7 +56,7 @@ it('preserves running service flags when optional AdGuard statistics are omitted
 it('treats zero observed DNS queries as a known count but not a measured blocked ratio or latency',()=>{
  render(<V2CollectorDetail stream="services" productMode detail={{
   ...checks('nft_unavailable','procd_status_unavailable'),
-  adguard_stats:{status:'observed',queries:0,blocked_filtering:0,requested_window_s:3600},
+  adguard_stats_uptime_s:10,adguard_stats:{status:'observed',queries:0,blocked_filtering:0,requested_window_s:3600},
  }}/>)
  const table=screen.getByRole('table',{name:'Aggregate DNS statistics (requested one-hour window)'});
  const rows=Array.from(table.querySelectorAll('tbody tr')).map(tr=>Array.from(tr.querySelectorAll('th,td')).map(c=>c.textContent?.trim()));

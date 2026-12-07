@@ -120,6 +120,9 @@ const services=obj({services:obj({dnsmasq:serviceFlag,odhcpd:serviceFlag,sysntpd
  // Native C wire emits this omission marker only if it cannot include any DNS
  // aggregate. Never accept an HTTP200 row that claims both measured and omitted.
  if(v.adguard_stats_omitted&&(v.adguard_stats!==undefined||v.adguard_stats_uptime_s!==undefined))c.addIssue({code:'custom',message:'DNS statistics cannot be both omitted and reported'});
+ // Production C emits an aggregate and its source uptime as one observation.
+ // Neither is a valid stand-alone source for an authenticated HTTP200 detail.
+ if((v.adguard_stats===undefined)!==(v.adguard_stats_uptime_s===undefined))c.addIssue({code:'custom',message:'DNS aggregate requires matching source uptime'});
  const a=v.adguard_stats;if(!a)return;
  if(a.status==='observed'?(a.queries===undefined||a.blocked_filtering===undefined||a.blocked_filtering>a.queries||a.requested_window_s!==3600):[a.queries,a.blocked_filtering,a.requested_window_s,a.blocked_pct,a.average_processing_ms,a.protection,a.query_log_enabled,a.query_log_sample].some(x=>x!==undefined))
  c.addIssue({code:'custom',message:'Inconsistent DNS statistics'});
