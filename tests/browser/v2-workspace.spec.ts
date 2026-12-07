@@ -1779,7 +1779,15 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
   }
   throw new Error('Unexpected fixture read '+p);
  });
- await page.route('**/api/v2/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(new URL(route.request().url()).pathname.endsWith('/enrollment')?{token:'nxe_'+'a'.repeat(64),expires_at:new Date(now.getTime()+600000).toISOString()}:{daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now.toISOString(),storage_status:'available',revoked:false,revision:'1'})}));
+ await page.route('**/api/v2/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  // This fixture advances its simulated clock beyond the original issue time.
+  // Issue a new one-use code relative to the clock AT THIS REQUEST.
+  const issuedAt=path.endsWith('/enrollment')?await page.evaluate(()=>Date.now()):null;
+  const data=issuedAt!==null?{token:'nxe_'+'a'.repeat(64),expires_at:new Date(issuedAt+600000).toISOString()}:
+   {daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now.toISOString(),storage_status:'available',revoked:false,revision:'1'};
+  await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
+ });
  await page.routeWebSocket('wss://fixture.supabase.co/**',socket=>socket.close());
  await page.clock.install({time:now});
  await page.goto('/#v2/Overview');
