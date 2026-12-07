@@ -102,3 +102,49 @@ it('rejects an otherwise valid owner producer returned for the wrong boot withou
  expect((await screen.findByRole('alert')).textContent).toContain('Invalid retained producer identity');
  expect(reads).toBe(0);
 });
+
+it.each([
+ ['true zero available memory',0,true],
+ ['invalid available memory exceeding its reported total',120,false],
+] as const)('uses exact owner memory source total for %s',async(_description,left,hasMatched)=>{
+ let obsReads=0,snapshotReads=0,projectionReads=0;
+ from.mockImplementation((table:string)=>{
+  let selectedBoot=bootA,selectedProducer='10';
+  const q:any={select:(columns:string)=>{
+   if(table==='observations'){
+    expect(columns).toContain('mem_available_kb,mem_total_kb');
+    expect(columns).not.toContain('cpu_pct');
+    projectionReads++;
+   }
+   return q;
+  },eq:(column:string,value:unknown)=>{
+   if(column==='boot_id')selectedBoot=String(value);
+   if(table==='observations'&&column==='stream_id')expect(value).toBe(2);
+   return q;
+  },in:(_:string,keys:string[])=>{selectedProducer=keys[0];return q;},
+   order:()=>q,limit:()=>q,lte:()=>q,gte:()=>q,lt:()=>q,
+   abortSignal:()=>table==='device_live'?q:Promise.resolve({data:
+    table==='structural_versions'?inventory(owner):
+    table==='producers'?[{id:selectedBoot===bootA?'10':'20',device_id:owner,boot_id:selectedBoot}]:
+    table==='observations'?(obsReads++,[{producer_key:selectedProducer,seq:1,source_ms:310000,interval_start_ms:null,status:1,
+     mem_available_kb:selectedProducer==='10'?left:20,mem_total_kb:100}]):[],error:null}),
+   single:()=>{snapshotReads++;return Promise.resolve({data:{device_id:owner,commit_revision:'15',retention_epoch:'2'},error:null})}};
+  return q;
+ });
+ render(<V2FirmwareCompare id={owner}/>);
+ fireEvent.change(await screen.findByRole('combobox',{name:'Baseline boot'}),{target:{value:bootA}});
+ fireEvent.change(screen.getByRole('combobox',{name:'Comparison boot'}),{target:{value:bootB}});
+ fireEvent.change(screen.getByRole('combobox',{name:'Comparison metric'}),{target:{value:'memory'}});
+ fireEvent.click(screen.getByRole('button',{name:'Compare boots'}));
+ if(hasMatched){
+  expect(await screen.findByRole('img',{name:'Matched uptime bin comparison chart'})).toBeTruthy();
+  expect(screen.getByRole('heading',{name:'0 KiB'})).toBeTruthy();
+  expect(screen.getByRole('heading',{name:'20 KiB'})).toBeTruthy();
+ }else{
+  expect(await screen.findByText(/No overlapping numeric uptime bins/)).toBeTruthy();
+  expect(screen.queryByRole('img',{name:'Matched uptime bin comparison chart'})).toBeNull();
+ }
+ expect(obsReads).toBe(2);
+ expect(projectionReads).toBe(2);
+ expect(snapshotReads).toBe(2);
+});

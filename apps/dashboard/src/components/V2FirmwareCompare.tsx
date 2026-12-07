@@ -30,7 +30,7 @@ async function bootRows(id:string,boot:string,request:Request,revision:string,si
  if(new Set(ids).size!==ids.length)throw new Error('Duplicate retained producer identities.');
  if(!ids.length)return [];
  const common='producer_key::text,seq,source_ms,interval_start_ms,status';
- const column=request.metric==='cpu'?'cpu_pct':request.metric==='memory'?'mem_available_kb':request.metric==='temperature'?'temp_c':request.metric==='download'?'rx_bytes_delta::text':'tx_bytes_delta::text';
+ const column=request.metric==='cpu'?'cpu_pct':request.metric==='memory'?'mem_available_kb,mem_total_kb':request.metric==='temperature'?'temp_c':request.metric==='download'?'rx_bytes_delta::text':'tx_bytes_delta::text';
  const r=await db2().from('observations').select(common+','+column).in('producer_key',ids).eq('stream_id',bootMetrics[request.metric].stream)
   .lte('receipt_key',revision).gte('source_ms',request.start*1000).lt('source_ms',request.end*1000)
   .order('source_ms').order('producer_key').order('seq').limit(BOOT_ROW_LIMIT+1).abortSignal(signal);
