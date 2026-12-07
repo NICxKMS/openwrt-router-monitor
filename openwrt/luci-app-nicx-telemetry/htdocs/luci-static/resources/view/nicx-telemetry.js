@@ -1197,13 +1197,6 @@ return view.extend({
             }
         }
         if(typeof document!=='undefined')document.addEventListener('visibilitychange',onVisibility);
-        poll.add(function(){
-            if (typeof document !== 'undefined' && document.hidden) return Promise.resolve();
-            refreshDisplay();
-            if(needsFreshStatus)return refreshStatus();
-            if (++idlePolls % 2 !== 0) return Promise.resolve();
-            return refreshStatus();
-        },5);
         function updateConnection(){
             if(!originText)return;
             var origin=uci.get('nicx-telemetry','main','endpoint')||'';
@@ -1248,6 +1241,16 @@ return view.extend({
             Object.keys(values).forEach(function(key){if(supportFacts[key].textContent!==values[key])supportFacts[key].textContent=values[key];});
         }
         var diagnostic=E('section',{'class':'cbi-section nicx-section'},[E('h3',{},_('Requested snapshots')),E('p',{'class':'nicx-muted'},_('Saved local prerequisites are not proof of an applied policy or dashboard permission.')),supportReadouts,E('p',{'class':'cbi-value-description'},_('For V2, enable Allow requested snapshots and Allow V2 dashboard diagnostic requests in Privacy & diagnostics, Save & Apply, restart telemetry, and request a snapshot from the dashboard Diagnostics page.')),E('p',{'class':'nicx-muted'},_('Snapshots are optional and limited to supported read-only data. Local consent does not itself request or upload a snapshot.'))]);
+        // LuCI poll.add() runs the first callback immediately. Register only
+        // after supportFacts and all readouts exist; an eager first tick may
+        // synchronously call refreshDisplay() -> updateSupport().
+        poll.add(function(){
+            if (typeof document !== 'undefined' && document.hidden) return Promise.resolve();
+            refreshDisplay();
+            if(needsFreshStatus)return refreshStatus();
+            if (++idlePolls % 2 !== 0) return Promise.resolve();
+            return refreshStatus();
+        },5);
         return m.render().then(function(node){
             dashboard=E('a',{'class':'cbi-button nicx-dashboard-link','target':'_blank','rel':'noopener noreferrer'},_('Open monitoring dashboard'));
             var refreshFeedback=E('p',{'class':'nicx-muted','role':'status'},'');
