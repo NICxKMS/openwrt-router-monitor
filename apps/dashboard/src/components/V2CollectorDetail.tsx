@@ -34,7 +34,7 @@ const adblockCheckLabel={
  procd_status_failed:'Service reported failure',
  procd_status_transition:'Service state transitioning'
 } satisfies Record<ReturnType<typeof collectorDetails.services.parse>['service_checks']['adblock-fast'],string>;
-const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?(!Number.isFinite(v)?'Not reported':v!==0&&Math.abs(v)<.01?(v<0?'>-0.01':'<0.01'):v.toLocaleString(undefined,{maximumFractionDigits:2})):typeof v==='boolean'?v?'Yes':'No':String(v);
+const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?(!Number.isFinite(v)?'Not reported':v!==0&&Math.abs(v)<.001?(v<0?'>-0.001':'<0.001'):v.toLocaleString(undefined,{maximumFractionDigits:3})):typeof v==='boolean'?v?'Yes':'No':String(v);
 function binaryMemory(value:string|number){
  const n=BigInt(value),units=['B','KiB','MiB','GiB','TiB','PiB','EiB'];
  if(n<1024n)return n.toString()+' B';
@@ -176,6 +176,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
    const missingModes=modeNames.filter(k=>c.modes[k]===undefined),missingScheduler=schedulerNames.filter(k=>c.scheduler[k]===undefined);
    const coresWithoutModes=Object.keys(c.cores).filter(k=>c.core_modes[k]===undefined);
    return <div className="stack">
+   <p className="small muted">Reported aggregate CPU busy share: {c.cpu_pct===null?'Not reported':fmt(c.cpu_pct)+' %'}. CPU percentages are displayed to at most three decimal places (or a nonzero bound); the raw retained detail preserves the original reported values.</p>
    <p>{Object.values(c.cores).filter(x=>x!==null).length} {Object.values(c.cores).filter(x=>x!==null).length===1?'core':'cores'} with measured utilization · {Object.keys(c.cores).length} of {c.observed_cores} observed core identities reported. Sampling window: {c.window_s==null?"Not reported":fmt(c.window_s)+" seconds"}. {c.window_s==null?"Comparable interval not established; cumulative counters are independent.":""}</p>
    {Object.values(c.cores).filter((x):x is number=>typeof x==='number').length>=2&&<p>Busy-share spread across measured cores: {fmt(Math.max(...Object.values(c.cores).filter((x):x is number=>typeof x==='number'))-Math.min(...Object.values(c.cores).filter((x):x is number=>typeof x==='number')))} percentage points. Missing cores are excluded; this is not evidence of the cause of imbalance.</p>}
    <Bars label="Core busy snapshot" unit="%" max={100} rows={Object.entries(c.cores).map(([name,value])=>({name,value}))}/><Table compact={productMode} caption="CPU utilization by core (%)" columns={['Core','Busy']} rows={Object.entries(c.cores)}/>

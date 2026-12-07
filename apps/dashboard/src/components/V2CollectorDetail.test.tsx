@@ -511,7 +511,7 @@ it('retains signed slab changes, exact PSI times and reported extended zram coun
  expect(within(rows[2]).getAllByRole('cell').map(c=>c.textContent)).toEqual(['full','789','Not reported']);
  screen.getByText('Exact compressed swap measurements').closest('details')!.open=true;
  const allocation=within(screen.getByRole('table',{name:'Compressed swap allocation and ratios'}));
- expect(within(allocation.getByRole('row',{name:/zram0/})).getAllByRole('cell').map(c=>c.textContent)).toEqual(['8,192','4,096','6,144','0','8,192','2','1.33']);
+ expect(within(allocation.getByRole('row',{name:/zram0/})).getAllByRole('cell').map(c=>c.textContent)).toEqual(['8,192','4,096','6,144','0','8,192','2','1.333']);
  const io=within(screen.getByRole('table',{name:'Compressed swap page and I/O counters'}));
  expect(within(io.getByRole('row',{name:/zram0/})).getAllByRole('cell').map(c=>c.textContent)).toEqual(['5','0','1','2','0','Not reported','Not reported','7']);
 });
