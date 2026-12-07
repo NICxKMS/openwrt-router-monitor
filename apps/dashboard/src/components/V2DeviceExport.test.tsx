@@ -91,3 +91,21 @@ it('keeps incomplete local continuation when the restart review is declined',asy
  expect(mocks.rpc).toHaveBeenCalledTimes(reads);
  expect(click).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+ ['missing owner-verified numeric encoding',{numeric_encoding:undefined}],
+ ['incorrect consistency claim',{consistency:'a transactional restore backup'}],
+ ['unexpected extra export source field',{unreviewed_private_field:'untrusted'}],
+])('rejects HTTP200 export part with %s without downloading or confirming a save',async(_name,untrusted)=>{
+ vi.stubGlobal('URL',class extends URL{static createObjectURL=blob.mockReturnValue('blob:fixture');static revokeObjectURL=revoke;});
+ vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(click);
+ mocks.read.mockImplementation(async args=>response(args,untrusted));
+ const {onLock}=setup();
+ fireEvent.click(btn('Download first export part'));
+ await screen.findByText('Unexpected device export response.');
+ expect(mocks.rpc).toHaveBeenCalledTimes(1);
+ expect(blob).not.toHaveBeenCalled();
+ expect(click).not.toHaveBeenCalled();
+ expect(onLock.mock.calls).toEqual([[true],[false]]);
+ expect(screen.queryByText(/verify that your browser saved it/)).toBeNull();
+});
