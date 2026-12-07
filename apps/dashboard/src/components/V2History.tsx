@@ -346,7 +346,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
    }catch(e){setExportError(actionError(e));}}}>Export page {format.toUpperCase()}</Button>)}</div>
    <p className="small muted">Exports contain this page, UTC timestamps and reported quality, not the whole retained database. CSV cells carry JSON values to preserve exact counters and distinguish missing fields.</p>
    {exportError&&<p role="alert">{exportError}</p>}
-   {result?.has_more&&result.cursor&&<Button onClick={()=>{setOpened(null);setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch,generation:result.generation});}}>Next records</Button>}
+   {result?.has_more&&result.cursor&&<Button disabled={!query.isCurrent||query.loading||query.refreshing||!!query.error||!!query.refreshError} onClick={()=>{setOpened(null);setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch,generation:result.generation});}}>Next records</Button>}
    {page&&<Button onClick={reset}>First records</Button>}
   </>}</QueryState>}</>}
  </Card>;
