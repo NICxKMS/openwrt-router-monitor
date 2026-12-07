@@ -1,3 +1,4 @@
+import {validOffsetInstant} from './v2-date-guard';
 // Calendar-aligned requests match the server's retention and point bounds.
 // Explicit raw windows are never expanded or silently substituted.
 export type HistoryTier='raw'|'hour'|'day'|'week'|'month'|'year';
@@ -44,7 +45,19 @@ export function utcShift(t:Date,tier:HistoryTier,n:number){
  if(tier==='year'){d.setUTCFullYear(d.getUTCFullYear()+n);return d;}
  return new Date(+d+n*ms[tier]);
 }
-const valid=(r:HistoryRange)=>Number.isFinite(Date.parse(r.from))&&Number.isFinite(Date.parse(r.to))&&Date.parse(r.from)<Date.parse(r.to);
+// Internal date-only intent bounds are UTC civil days; external snapshots
+// and owner responses must use unambiguous offset-bearing Gregorian instants.
+// Date.parse alone silently normalizes Feb 30 and assumes local time when the
+// offset is missing, which can select a nonexistent retained history bucket.
+function validRangeInstant(value:string){
+ if(/^\d{4}-\d{2}-\d{2}$/.test(value)){
+  const d=new Date(value);
+  return Number.isFinite(+d)&&d.toISOString().slice(0,10)===value;
+ }
+ const compact=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})$/.exec(value);
+ return validOffsetInstant(compact?compact[1]+':00'+compact[2]:value);
+}
+const valid=(r:HistoryRange)=>validRangeInstant(r.from)&&validRangeInstant(r.to)&&Date.parse(r.from)<Date.parse(r.to);
 // Form fields are explicitly UTC; never parse them in the browser's local zone.
 export function utcInput(value:string):string|null{
  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value))return null;
@@ -100,5 +113,5 @@ export function resolveHistoryRange(request:HistoryRange,choice:ResolutionChoice
 // day makes this a client-side refresh optimization, not a retention proof.
 // Old views are explicitly snapshots and are revalidated on manual/resume.
 export function pastHistorySnapshot(range:HistoryRange,now=Date.now()){
- return Number.isFinite(now)&&Date.parse(range.to)<=now-9*day;
+ return Number.isFinite(now)&&valid(range)&&Date.parse(range.to)<=now-9*day;
 }
