@@ -70,13 +70,15 @@ def check_built_bytes(dashboard: Path, worker: Path, public_key: str, preview) -
     size = worker.stat().st_size + sum(p.stat().st_size for p in members)
     if size <= 0 or size > MAX_BUILD_BYTES:
         raise ValueError("Preview assets exceed bound")
-    scripts = [p for p in members if p.suffix == ".js"]
-    script_bytes = b"".join(p.read_bytes() for p in scripts)
-    if (public_key.encode() not in script_bytes
-            or preview.PREVIEW_DATABASE.encode() not in script_bytes
-            or preview.PRODUCTION_DATABASE.encode() in script_bytes
+    scripts = {p.relative_to(dashboard).as_posix(): p.read_bytes()
+               for p in members if p.suffix == ".js"}
+    # Inspect ALL assets for leaked Production destinations/secrets, but prove
+    # the required Beta key and URL only from actual browser-reachable chunks.
+    # An unreferenced decoy .js file is never valid release attestation.
+    script_bytes = b"".join(scripts.values())
+    if (preview.PRODUCTION_DATABASE.encode() in script_bytes
             or re.search(rb"sb_secret_[A-Za-z0-9_-]{8,}", script_bytes)):
-        raise ValueError("Built browser assets do not prove isolated publishable Beta configuration")
+        raise ValueError("Unsafe browser asset")
     result = {}
     for p in [worker, *members]:
         name = "worker.js" if p == worker else "dashboard/" + p.relative_to(dashboard).as_posix()
@@ -88,6 +90,31 @@ def check_built_bytes(dashboard: Path, worker: Path, public_key: str, preview) -
     entry = "dashboard/" + references[0].decode("ascii")
     if entry not in result:
         raise ValueError("Built dashboard script was not included in attested assets")
+    # Vite's static, dynamic and preload dependency references are emitted as
+    # quoted assets/... or ./... hashed JS tokens. Follow only chunks reachable
+    # from the actual HTML entrypoint, not unrelated files in the output dir.
+    reachable = []
+    queue = [references[0].decode("ascii")]
+    visited = set()
+    while queue:
+        name = queue.pop()
+        if name in visited:
+            continue
+        data = scripts.get(name)
+        if data is None or len(visited) >= MAX_BUILD_FILES:
+            raise ValueError("Browser entrypoint import graph is incomplete")
+        visited.add(name)
+        reachable.append(data)
+        for candidate in re.findall(rb'(?:assets/|\./)([A-Za-z0-9_-]+\.js)', data):
+            dependency = "assets/" + candidate.decode("ascii")
+            if dependency not in scripts:
+                raise ValueError("Browser dependency is missing from built assets")
+            if dependency not in visited:
+                queue.append(dependency)
+    exposed = b"".join(reachable)
+    if (public_key.encode() not in exposed
+            or preview.PREVIEW_DATABASE.encode() not in exposed):
+        raise ValueError("Actual browser entrypoint graph lacks isolated Beta configuration")
     return {"asset_count": len(result), "total_bytes": size,
             "worker_sha256": result["worker.js"],
             "index_sha256": result["dashboard/index.html"],
@@ -109,10 +136,20 @@ def check_existing_preview_secret() -> None:
     # or inherit a Production secret. No mutation is permitted here.
     result = subprocess.run(
         ["pnpm", "--filter", "@nicx/worker", "exec", "wrangler", "preview",
-         "secret", "list", "--name", PREVIEW_NAME, "--worker-name", WORKER_NAME],
+         "secret", "list", "--name", PREVIEW_NAME, "--worker-name", WORKER_NAME,
+         "--json"],
         cwd=ROOT, capture_output=True, text=True, timeout=60, check=True)
-    if "SUPABASE_SECRET_KEY" not in result.stdout:
-        raise ValueError("Named Beta Preview is missing its isolated Supabase secret")
+    try:
+        names = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError("Named Beta Preview secret inventory was not JSON") from exc
+    # An unexpected extra named secret could contain privileged Production
+    # credentials. Never accept mere substrings like NO_SUPABASE_SECRET_KEY.
+    if (not isinstance(names, list) or len(names) != 1
+            or not isinstance(names[0], dict)
+            or names[0].get("name") != "SUPABASE_SECRET_KEY"
+            or names[0].get("type") != "secret_text"):
+        raise ValueError("Named Beta Preview has unexpected secret bindings")
 
 
 def main() -> int:
@@ -187,6 +224,9 @@ def main() -> int:
                                 timeout=240, capture_output=True, text=True)
         if result.returncode != 0:
             raise ValueError("Cloudflare named Beta Preview deployment failed")
+        # A new Preview deployment must retain exactly its own single Beta
+        # service secret; never infer persistence from an earlier deployment.
+        check_existing_preview_secret()
         # Wrangler stdout is not forwarded (could contain bindings); report
         # only attested bytes/identity. UI02 independently checks live URLs.
         print(json.dumps({k: v for k, v in evidence.items()

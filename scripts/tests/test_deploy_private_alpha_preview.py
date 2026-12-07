@@ -87,6 +87,25 @@ class PreviewDeploymentSafety(unittest.TestCase):
         with self.assertRaises(ValueError):
             operator.check_built_bytes(dash,worker,self.key,preview)
 
+    def test_unreachable_decoy_does_not_attest_browser_key_or_beta(self):
+        preview=operator.load("preview_config_test","preview-config.py")
+        dashboard,worker=self.make_dist(marker="const boot=1;")
+        decoy=dashboard/"assets/decoy-Aa123456.js"
+        browser=dashboard/"assets/real-Aa123456.js"
+        real="const key='"+self.key+"', url='"+preview.PREVIEW_DATABASE+"';"
+        decoy.write_text(real)
+        with self.assertRaises(ValueError):
+            operator.check_built_bytes(dashboard,worker,self.key,preview)
+        # Only the imported graph from the actual HTML entrypoint counts.
+        (dashboard/"assets/index-Aa0Bb1.js").write_text('import "./real-Aa123456.js";')
+        browser.write_text(real)
+        proof=operator.check_built_bytes(dashboard,worker,self.key,preview)
+        self.assertEqual(proof["main_js_path"],"/assets/index-Aa0Bb1.js")
+        # Even unreachable assets cannot carry Production destinations.
+        decoy.write_text(real+"const bad='"+preview.PRODUCTION_DATABASE+"';")
+        with self.assertRaises(ValueError):
+            operator.check_built_bytes(dashboard,worker,self.key,preview)
+
     def test_security_guard_word_alone_is_not_an_embedded_secret(self):
         # Browser code is allowed to reject strings beginning sb_secret_.
         # Only a fully secret-shaped literal in an asset is unsafe.
@@ -126,15 +145,25 @@ class PreviewDeploymentSafety(unittest.TestCase):
             operator.command_for_preview(config)
 
     def test_existing_named_beta_secret_required_but_never_read_value(self):
-        with patch.object(operator.subprocess,"run",return_value=Mock(stdout=
-                "Worker: nicx-router-monitor Preview: beta Secrets SUPABASE_SECRET_KEY ********")) as run:
+        valid=json.dumps([{"name":"SUPABASE_SECRET_KEY","type":"secret_text"}])
+        with patch.object(operator.subprocess,"run",return_value=Mock(stdout=valid)) as run:
             operator.check_existing_preview_secret()
             args=run.call_args.args[0]
-            self.assertEqual(args[-4:],["--name","beta","--worker-name","nicx-router-monitor"])
-        with patch.object(operator.subprocess,"run",return_value=Mock(stdout=
-                "Worker: nicx-router-monitor Preview: beta No Secrets")):
-            with self.assertRaises(ValueError):
-                operator.check_existing_preview_secret()
+            self.assertEqual(args[-5:],["--name","beta","--worker-name","nicx-router-monitor","--json"])
+        wrong=[
+            "NO_SUPABASE_SECRET_KEY",
+            "{}",
+            json.dumps([]),
+            json.dumps([{"name":"NO_SUPABASE_SECRET_KEY","type":"secret_text"}]),
+            json.dumps([{"name":"SUPABASE_SECRET_KEY","type":"plain_text"}]),
+            json.dumps([{"name":"SUPABASE_SECRET_KEY","type":"secret_text"},
+                        {"name":"PRODUCTION_SUPABASE_SECRET_KEY","type":"secret_text"}]),
+        ]
+        for text in wrong:
+            with self.subTest(shape=text[:36]):
+                with patch.object(operator.subprocess,"run",return_value=Mock(stdout=text)):
+                    with self.assertRaises(ValueError):
+                        operator.check_existing_preview_secret()
 
     def test_release_source_tag_only_pinned_alpha(self):
         self.assertEqual(operator.ALPHA_TAG,"v2.1.0-alpha.1")
