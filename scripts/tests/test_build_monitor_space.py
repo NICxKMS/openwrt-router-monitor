@@ -23,15 +23,20 @@ class DiskGuardTests(unittest.TestCase):
         cls.guard=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.guard)
 
-    def test_guard_is_before_any_output_creation_or_build(self):
+    def test_guard_is_before_any_output_creation_or_native_build(self):
         shell=self.shell
-        needle='python3 -B "$repo/scripts/check-build-space.py"'
-        self.assertIn(needle,shell)
-        self.assertLess(shell.index(needle),shell.index('mkdir -p "$3"'))
-        self.assertLess(shell.index(needle),shell.index('mktemp -d'))
-        self.assertLess(shell.index(needle),shell.index('openssl pkey -in'))
-        self.assertLess(shell.index(needle),shell.index('for step in clean compile'))
-        self.assertGreaterEqual(shell.count(needle),2)
+        engine=(ROOT/"scripts/build-monitor-apks.py").read_text()
+        self.assertIn('exec python3 -B "$repo/scripts/build-monitor-apks.py" "$@"',shell)
+        self.assertIn('details=preflight(*argv)',engine)
+        self.assertLess(engine.index('details=preflight(*argv)'),
+                        engine.index('with tempfile.TemporaryDirectory(prefix=".nicx-monitor-pair-"'))
+        self.assertIn('ROOT/"scripts/check-build-space.py"',engine)
+        self.assertGreaterEqual(engine.count('scripts/check-build-space.py'),2)
+        self.assertIn('KEEP_SUPERSEDED="1"',engine)
+        self.assertIn('KEEP_FAILED="1"',engine)
+        self.assertIn('--exact-base',engine)
+        self.assertNotIn('make -r -C',shell+engine)
+        self.assertNotIn('for step in clean compile',shell+engine)
 
     def test_df_parser_accepts_normal_kib_and_rejects_malformed(self):
         good="Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sdd 112177828 80000000 30000000 73% /\n"

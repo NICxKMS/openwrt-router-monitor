@@ -31,7 +31,14 @@ private output paths outside the checkout and SDK and a separate local
 test-key pair. For the offline rehearsal only:
 
 ```sh
-sh scripts/build-monitor-apks.sh "$SDK" v2.0.0-alpha.1 "$OUTPUT" "$TEST_PRIVATE_KEY" "$TEST_PUBLIC_KEY"
+# All source builds reuse the exact firmware supplementary SDK archive;
+# no direct SDK make targets or host-header substitutions are supported.
+export JIDU6111_FIRMWARE_REPO=/path/to/openwrt-jidu6111
+export JIDU6111_FIRMWARE_CHANNEL=stable JIDU6111_FIRMWARE_TAG=v1.1.0
+export JIDU6111_PINNED_APK3="$APK" JIDU6111_MONITOR_JOBS=4
+export JIDU6111_MONITOR_QUALIFY=1 # test key; output is NOT installable
+sh scripts/build-monitor-apks.sh "$PINNED_FIRMWARE_SDK" v2.0.0-alpha.1 "$OUTPUT" "$TEST_PRIVATE_KEY" "$TEST_PUBLIC_KEY"
+unset JIDU6111_MONITOR_QUALIFY
 mkdir -m 700 "$WEB"
 VITE_SUPABASE_ANON_KEY=sb_publishable_fixture_only python3 -B scripts/monitor-bundle.py \
   build-local-alpha "$WEB/monitor-candidate.tar.gz" --source-commit "$COMMIT" --release-tag v2.0.0-alpha.1

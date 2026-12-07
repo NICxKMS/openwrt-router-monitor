@@ -70,7 +70,38 @@ Set `SDK` to the prepared firmware-matched SDK directory, `OUTPUT` to a new
 private output directory outside the checkout and SDK, and
 `TEST_PRIVATE_KEY` / `TEST_PUBLIC_KEY` to the matching local test-key paths.
 For a prepared dedicated SDK and a clean checkout, the package-only command
-`scripts/build-monitor-apks.sh "$SDK" v2.0.0-beta.1 "$OUTPUT" "$TEST_PRIVATE_KEY" "$TEST_PUBLIC_KEY"` builds the
+`scripts/build-monitor-apks.sh "$PINNED_FIRMWARE_SDK" v2.0.0-beta.1 "$OUTPUT" "$TEST_PRIVATE_KEY" "$TEST_PUBLIC_KEY"`
+
+**Permanent dependency-aware native package workflow.** The first argument is
+now the exact retained JIDU firmware SDK **archive directory** (containing
+`identity.json`, `sdk.tar.zst` and `recipes.tar.zst`), not an unpopulated
+standalone OpenWrt SDK extraction. The monitor adapter delegates exclusively
+to `openwrt-jidu6111/scripts/package_build.py build --exact-base` with the
+native telemetry recipe as a dependency of LuCI. It uses the canonical stable
+or development firmware tag, builds/stages the actual target libraries, checks
+signed dependency closure against the original firmware base, and publishes
+only the matched native+LuCI APKs with `SOURCE_COMMIT`,
+`SIGNING_KEY_SHA256` and `SHA256SUMS`. It retains the signed native feed index
+and immutable builder receipt *before exporting* exactly the original five
+release files (two APKs and three markers). It never reflashes, installs, cleans the SDK,
+substitutes host libraries, changes signing trust or touches the router.
+
+Set `JIDU6111_FIRMWARE_REPO` to your authorized firmware source checkout,
+`JIDU6111_FIRMWARE_CHANNEL=stable`, `JIDU6111_FIRMWARE_TAG` to the *exact*
+installed firmware release (currently `v1.1.0`), and `JIDU6111_PINNED_APK3`
+to the already verified SHA-pinned standalone apk3 executable. Set
+`JIDU6111_MONITOR_JOBS=4` (or `8` if measured RAM supports it). The builder
+requires clean committed monitor source, a real firmware-key-matching signing
+pair, the 1536 MiB live + 512 MiB scratch free-space/inode guard, and exactly
+two signed/versioned APKs. The native firmware builder sees
+`KEEP_SUPERSEDED=1` and `KEEP_FAILED=1`, preserving compiled package groups
+and failure diagnostics by default. Temporary test-key builds require
+`JIDU6111_MONITOR_QUALIFY=1`, preserve the same five-file candidate shape
+but use a distinct test signer (fingerprint exposed in `SIGNING_KEY_SHA256`),
+and must never be installed or published as official firmware-trusted APKs. This is a build
+mechanism; exact Beta CI and installed-pair upgrade/rollback proof remain
+separate activation gates.
+ builds the
 two versioned recipes, with output outside the checkout. It does not publish
 or install packages. A test-key build proves only local signature verification.
 Do not provide a trusted private key until signing is authorized. Confirm
