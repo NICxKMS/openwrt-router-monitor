@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Fail-closed WSL package-only build disk preflight (read-only).
 
-Preserve at least 25 GiB on EVERY filesystem that can receive SDK outputs,
-the package export, or mktemp scratch; reserve an additional 2 GiB for the
-bounded package-only build. No cleanup, directory creation, or network access.
+A compatible prepared SDK only compiles two small userspace APKs; it does
+NOT build firmware. For each affected filesystem, preserve the firmware live
+reserve (1536 MiB), plus 512 MiB of package scratch, and 8192 free inodes.
+The historical generic 25/27 GiB guard was an advisory whole-image estimate
+and is disproportionate to this warm package-only task. Never disable checks,
+clean caches or modify filesystem state to pass. No network access.
 
 The guard repeats immediately before each make clean/compile. This is a
 conservative starting/step reserve, not a guarantee against unbounded writes
@@ -18,9 +21,10 @@ import subprocess
 import sys
 
 GIB = 1024 * 1024 * 1024
-FLOOR_KIB = 25 * GIB // 1024
-BUILD_RESERVE_KIB = 2 * GIB // 1024
+FLOOR_KIB = 1536 * 1024  # firmware docs/building.md live reserve (MiB)
+BUILD_RESERVE_KIB = 512 * 1024  # warm two-package scratch (MiB)
 REQUIRED_FREE_KIB = FLOOR_KIB + BUILD_RESERVE_KIB
+REQUIRED_FREE_INODES = 8192
 
 
 class SpaceGuardError(RuntimeError):
@@ -40,6 +44,37 @@ def parse_df_available_kib(output: str) -> int:
     if total <= 0 or used > total or available > total or used + available > total:
         raise SpaceGuardError("inconsistent df -Pk block counts")
     return available
+
+
+def parse_df_available_inodes(output: str) -> int:
+    lines = [line for line in output.splitlines() if line.strip()]
+    if len(lines) != 2 or "Inodes" not in lines[0] or "IFree" not in lines[0]:
+        raise SpaceGuardError("malformed or ambiguous df -Pi output")
+    fields = lines[1].split(maxsplit=5)
+    if len(fields) != 6 or re.fullmatch(r"[0-9]+%", fields[4]) is None:
+        raise SpaceGuardError("malformed df -Pi inode fields")
+    if any(re.fullmatch(r"[0-9]+", fields[index]) is None for index in (1, 2, 3)):
+        raise SpaceGuardError("noninteger or negative df -Pi inode count")
+    total, used, free = (int(fields[index]) for index in (1, 2, 3))
+    if total <= 0 or used > total or free > total or used + free > total:
+        raise SpaceGuardError("inconsistent df -Pi inode counts")
+    return free
+
+
+def df_available_inodes(path: Path) -> int:
+    try:
+        result = subprocess.run(
+            ["df", "-Pi", "--", str(path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+            timeout=10,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SpaceGuardError("unable to verify filesystem free inodes with df -Pi") from error
+    return parse_df_available_inodes(result.stdout)
 
 
 def df_available_kib(path: Path) -> int:
@@ -73,10 +108,18 @@ def check_available_kib(free_kib: int, label: str) -> None:
     if type(free_kib) is not int or free_kib < REQUIRED_FREE_KIB:
         actual = "unavailable" if type(free_kib) is not int else f"{free_kib / 1048576:.3f} GiB"
         raise SpaceGuardError(
-            f"{label}: only {actual} free; requires at least 27 GiB total "
-            "(25 GiB protected floor + 2 GiB package-build reserve). "
-            "Do not start an SDK build; review and free ONLY approved disposable "
-            "outputs or expand storage. No files were deleted."
+            f"{label}: only {actual} free; requires at least 2 GiB "
+            "(1536 MiB firmware live reserve + 512 MiB warm APK scratch). "
+            "Stop the build and review storage; no files were deleted."
+        )
+
+
+def check_available_inodes(free: int, label: str) -> None:
+    if type(free) is not int or free < REQUIRED_FREE_INODES:
+        actual = "unavailable" if type(free) is not int else str(free)
+        raise SpaceGuardError(
+            f"{label}: only {actual} free inodes; warm package build needs "
+            f"at least {REQUIRED_FREE_INODES}. No cleanup performed."
         )
 
 
@@ -96,6 +139,11 @@ def validate_paths(areas: list[tuple[str, str | Path]]) -> None:
         except SpaceGuardError as error:
             raise SpaceGuardError(f"{label}: {error}; no build or cleanup permitted") from error
         check_available_kib(blocks, label)
+        try:
+            free_inodes = df_available_inodes(ancestor)
+        except SpaceGuardError as error:
+            raise SpaceGuardError(f"{label}: {error}; no build or cleanup permitted") from error
+        check_available_inodes(free_inodes, label)
 
 
 def main(argv: list[str]) -> int:
@@ -111,7 +159,7 @@ def main(argv: list[str]) -> int:
     except SpaceGuardError as error:
         print(f"Package build REFUSED: {error}", file=sys.stderr)
         return 1
-    print("Package build disk headroom verified (25 GiB floor + 2 GiB build reserve).")
+    print("Warm package disk/inode headroom verified (1536 MiB live reserve + 512 MiB scratch + 8192 inodes).")
     return 0
 
 

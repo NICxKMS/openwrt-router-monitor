@@ -26,8 +26,9 @@ for package in nicx-telemetry luci-app-nicx-telemetry;do
   }
 done
 # Fail BEFORE creating output or scratch, reading the signer, cleaning cached
-# packages, or invoking the SDK. Preserve the project 25 GiB floor plus a
-# conservative 2 GiB package-only build reserve on each affected filesystem.
+# packages, or invoking the SDK. Warm package-only policy: preserve the firmware
+# live reserve (1536 MiB) + 512 MiB APK scratch + 8192 free inodes per device.
+# Recheck before EACH SDK operation; never skip, fake or auto-clean the guard.
 # The check has no cleanup side effects; no signing/trust gate is relaxed.
 python3 -B "$repo/scripts/check-build-space.py" "$sdk" "$output_path"
 umask 077

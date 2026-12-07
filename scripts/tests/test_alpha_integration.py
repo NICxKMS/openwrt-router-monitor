@@ -91,6 +91,49 @@ class AlphaIntegrationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"CI attempt changed"):
                 gate.qualify(self.commit,"123")
 
+    def test_private_sameboot_alpha_gate_is_exact_and_ci_remains_mandatory(self):
+        # The owner-approved tag expands *only* source+push-CI qualification.
+        self.assertEqual(gate.SAMEBOOT_TAG, "v2.1.0-alpha.1")
+        self.assertIsNone(gate.check_private_activation_tag(gate.SAMEBOOT_TAG))
+        for bad in (
+            "v2.1.0-alpha.2", "v2.1.1-alpha.1", "v2.2.0-alpha.1",
+            "v2.1.0-beta.1", "v2.1.0", "v2.0.0-alpha.1",
+            "v3.1.0-alpha.1", "v2.1.0-alpha.01",
+        ):
+            with self.subTest(tag=bad), self.assertRaises(ValueError):
+                gate.check_private_activation_tag(bad)
+        # Existing 2.0-alpha.2 same-Beta private updates remain supported.
+        self.assertIsNone(gate.check_private_activation_tag("v2.0.0-alpha.2"))
+        run = {**self.run, "id": 123, "run_attempt": 1}
+        jobs = {"total_count":len(self.jobs), "jobs":self.jobs}
+        with patch.object(gate,"_verify_exact_source",return_value={"schema_sha256":"scoped-v2"}), \
+             patch.object(gate,"verify_local_alpha_source") as old_first, \
+             patch.object(gate,"remote_head",return_value=[self.commit,"refs/heads/"+gate.BRANCH]) as remote, \
+             patch.object(gate.subprocess,"check_output",side_effect=[
+                 json.dumps(run), json.dumps(jobs), json.dumps(run), ]):
+            got = gate.qualify(self.commit,"123",gate.SAMEBOOT_TAG)
+            self.assertEqual(got["release_tag"],gate.SAMEBOOT_TAG)
+            self.assertEqual(got["source_commit"],self.commit)
+            self.assertEqual(got["ci_run"],"123")
+            self.assertEqual(got["schema_sha256"],"scoped-v2")
+            old_first.assert_not_called()
+            self.assertEqual(remote.call_count,2)
+        # A green Alpha2 CI run for a DIFFERENT SHA can never qualify 2.1.
+        wrong = {**run, "head_sha":"b"*40}
+        with patch.object(gate,"_verify_exact_source",return_value={"schema_sha256":"scoped-v2"}), \
+             patch.object(gate,"remote_head",return_value=[self.commit,"refs/heads/"+gate.BRANCH]), \
+             patch.object(gate.subprocess,"check_output",return_value=json.dumps(wrong)):
+            with self.assertRaises(ValueError):
+                gate.qualify(self.commit,"123",gate.SAMEBOOT_TAG)
+        self.assertTrue(gate.TAG != gate.SAMEBOOT_TAG)
+        for m in (
+            ReleaseVersion.parse(gate.SAMEBOOT_TAG).require_official_release,
+            ReleaseVersion.parse(gate.SAMEBOOT_TAG).require_private_alpha_update,
+            ReleaseVersion.parse(gate.SAMEBOOT_TAG).require_local_alpha_release,
+        ):
+            with self.assertRaises(ValueError):
+                m()
+
     def test_local_alpha_does_not_expand_official_policy(self):
         version = ReleaseVersion.parse(gate.TAG)
         version.require_local_alpha_release()

@@ -13,6 +13,17 @@ from release_version import ReleaseVersion
 REPO = "NICxKMS/openwrt-router-monitor"
 BRANCH = "beta-integration/v2"
 TAG = "v2.0.0-alpha.1"
+# One explicitly owner-approved, same-Beta-environment, installed-pair
+# Alpha2 -> 2.1Alpha1 private update. This expands only the authenticated
+# source+push-CI qualification; package trust/queue/updater gates are separate.
+SAMEBOOT_TAG = "v2.1.0-alpha.1"
+
+
+def check_private_activation_tag(tag):
+    """Narrow live qualification; candidate-only version allowances do not count."""
+    if tag == SAMEBOOT_TAG:
+        return
+    ReleaseVersion.parse(tag).require_private_alpha_update()
 REQUIRED_JOBS = {
     "application", "historical-database", "router (management)",
     "router (v2-lifecycle)", "router (v2-remaining)", "native (core)",
@@ -85,7 +96,7 @@ def qualify(commit, run_id, tag=TAG):
     if tag == TAG:
         identity = verify_local_alpha_source(commit, TAG)
     else:
-        ReleaseVersion.parse(tag).require_private_alpha_update()
+        check_private_activation_tag(tag)
         identity = _verify_exact_source(commit)
     expected = [commit, "refs/heads/" + BRANCH]
     if remote_head() != expected:
@@ -122,7 +133,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         if args.wait_for_ci:
-            ReleaseVersion.parse(args.release_tag).require_private_alpha_update()
+            check_private_activation_tag(args.release_tag)
             print(wait_for_ci(args.source_commit))
         else:
             print(json.dumps(qualify(args.source_commit, args.ci_run, args.release_tag), sort_keys=True))

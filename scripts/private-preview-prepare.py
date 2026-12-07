@@ -46,7 +46,7 @@ def rehearse_web():
 
 def prepare(commit, run_id, tag):
     version = ReleaseVersion.parse(tag)
-    version.require_private_alpha_update()
+    version.require_local_private_update_candidate()
     gate = load("integration_gate", "check-alpha-integration.py")
     identity = gate.qualify(commit, run_id, tag)
     origin = rehearse_web()

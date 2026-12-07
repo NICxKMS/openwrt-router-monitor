@@ -48,6 +48,24 @@ class PrivatePreviewPreparation(unittest.TestCase):
                 prep.prepare("a"*40, "123", "v2.0.0-alpha.1")
             loader.assert_not_called()
 
+    def test_alpha21_rehearsal_accepts_only_pinned_candidate_and_keeps_no_live_side_effect(self):
+        prep = load("prep", "private-preview-prepare.py")
+        tag = "v2.1.0-alpha.1"
+        commit = "a" * 40
+        with patch.object(prep, "load") as load_gate, \
+                patch.object(prep, "rehearse_web",
+                             return_value="https://beta.router.nicx.me") as rehearsal:
+            gate = load_gate.return_value
+            gate.qualify.return_value = {"schema_sha256": "test-only", "ci_attempt": 1}
+            result = prep.prepare(commit, "123", tag)
+        self.assertEqual(result["apk_version"], "2.1.0_alpha1-r1")
+        self.assertEqual(result["scope"], "offline rehearsal only; no signing, installation or activation")
+        self.assertTrue(result["preview_dry_run"])
+        self.assertEqual(gate.qualify.call_count, 2)
+        rehearsal.assert_called_once_with()
+        with self.assertRaises(ValueError):
+            ReleaseVersion.parse(tag).require_private_alpha_update()
+
     def test_rechecks_source_after_real_web_build_boundary(self):
         prep = load("prep", "private-preview-prepare.py")
         gate = load("gate", "check-alpha-integration.py")
