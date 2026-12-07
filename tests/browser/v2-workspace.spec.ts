@@ -258,8 +258,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
  const ruleOne='60000000-0000-4000-8000-000000000001',ruleTwo='60000000-0000-4000-8000-000000000002',quotaIncident='70000000-0000-4000-8000-000000000001';
  const alertBase={metric:'mem_available_kb',enabled:true,operator:'lt',threshold:32000,hysteresis:1000,duration_s:86400,max_gap_s:10800,cooldown_s:604800};
- let alertRules=[{...alertBase,rule_id:ruleOne,default_rule:true},{...alertBase,threshold:16000,rule_id:ruleTwo,default_rule:false}];
- const incidentBase={rule_id:null,billing_scope:null,event_boot_id:null,event_time_quality:null,quota_cycle_start:null,quota_cycle_end:null,quota_policy_revision:null,quota_lower_bound_bytes:null,quota_limit_bytes:null,opened_at:now,resolved_at:null,acknowledged_at:null,value:null};
+ let alertRules=[{...alertBase,device_id:device,rule_id:ruleOne,default_rule:true},{...alertBase,device_id:device,threshold:16000,rule_id:ruleTwo,default_rule:false}];
+ const incidentBase={device_id:device,rule_id:null,billing_scope:null,event_boot_id:null,event_time_quality:null,quota_cycle_start:null,quota_cycle_end:null,quota_policy_revision:null,quota_lower_bound_bytes:null,quota_limit_bytes:null,opened_at:now,resolved_at:null,acknowledged_at:null,value:null};
  let alertIncidents=[{...incidentBase,id:quotaIncident,metric:'billing_quota',billing_scope:'uplink:'+'a'.repeat(32),quota_cycle_start:'2026-11-08T00:00:00Z',quota_cycle_end:'2026-12-08T00:00:00Z',quota_policy_revision:'9007199254740993',quota_lower_bound_bytes:'18446744073709551616',quota_limit_bytes:'18446744073709551615'},{...incidentBase,id:'70000000-0000-4000-8000-000000000002',metric:'oom',event_boot_id:bootB,event_time_quality:'receipt_inferred',resolved_at:now}];
  const closedId=(i:number)=>'70000000-0000-4000-8000-'+String(1000+i).padStart(12,'0');
  const closedRows=Array.from({length:101},(_,i)=>({...incidentBase,id:closedId(i),metric:'cpu',
@@ -443,7 +443,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    const body=r.postDataJSON();expect(body.rule_id).toMatch(/^[0-9a-f-]{36}$/);ruleWrites.push(body);
    const old=alertRules.find(x=>x.rule_id===body.rule_id);
    if(old)expect(body.metric).toBe(old.metric);
-   alertRules=alertRules.filter(x=>x.rule_id!==body.rule_id).concat({...body,default_rule:old?.default_rule??false});
+   alertRules=alertRules.filter(x=>x.rule_id!==body.rule_id).concat({...body,device_id:device,default_rule:old?.default_rule??false});
    if(ambiguousRule){ambiguousRule=false;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'backend_unavailable'})});return;}
    data={ok:true,rule_id:body.rule_id};
   }else if(path.includes('/alert-rule/')&&r.method()==='DELETE'){
