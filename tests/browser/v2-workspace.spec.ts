@@ -516,7 +516,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page,b
    expect(r.postDataJSON()).toEqual({challenge:eraseChallenge,expected_revision:String(credentialRevision),confirmation:device});
    erased=true;data={ok:true,device_id:device};
   }
-  else if(path.endsWith('/enrollment'))data={token:'nxe_'+'a'.repeat(64),expires_at:new Date(Date.parse(now)+600000).toISOString()};
+  else if(path.endsWith('/enrollment')){
+   // The owner test can outlive the initial snapshot; issue one-use credentials
+   // against the browser clock when requested, not the stale fixture start time.
+   const issuedAt=await page.evaluate(()=>Date.now());
+   data={token:'nxe_'+'a'.repeat(64),expires_at:new Date(issuedAt+600000).toISOString()};
+  }
   await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
  });
  await page.route('**/api/v1/**',async route=>{throw new Error('Unexpected V1 API '+route.request().url());});

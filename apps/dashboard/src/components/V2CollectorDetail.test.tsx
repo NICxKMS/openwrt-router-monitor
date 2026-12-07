@@ -3,6 +3,9 @@ import {afterEach,it,expect} from 'vitest';
 import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 import {V2CollectorDetail,V2StructuralDetail} from './V2CollectorDetail';
 import {validateCollectorDetail} from '@nicx/shared/v2/collector-detail';
+// Import the source module directly so this regression tests its current
+// contract even when a test harness links a separate installed workspace.
+import {validateCollectorDetail as validateLocalCollectorDetail} from '../../../../packages/shared/src/v2/collector-detail';
 afterEach(cleanup);
 it('distinguishes unavailable Wi-Fi and omitted clients from zero stations',()=>{
  const {rerender}=render(<V2CollectorDetail stream="wifi" detail={{wifi:{available:false,radios:[]},wifi_uptime_s:10}}/>);
@@ -318,6 +321,50 @@ it('shows captured probe outcomes without treating unavailable tests as unreacha
  render(<V2CollectorDetail productMode stream="connectivity" detail={{connectivity:{ipv4:{available:true,reachable:false,packets_sent:2,packets_received:0,loss_pct:100,observation_uptime_s:10},gateway:{available:false,reason:'probe_failed_or_incomplete',observation_uptime_s:10},dns:{available:true,reachable:true,latency_ms:0,observation_uptime_s:10}},connectivity_uptime_s:10}}/>);
  const outcomes=screen.getByLabelText('Reported probe outcomes');
  for(const text of ['Target not reached','Test unavailable','Reached target','Not reported'])expect(within(outcomes).getAllByText(text).length).toBeGreaterThan(0);
+});
+
+it('keeps observed inactive CAKE autorate explicit even when literal settings and log statuses exist',()=>{
+ const rate={min_kbps:10000,base_kbps:25000,max_kbps:95000};
+ const detail={services:{'cake-autorate':false},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,
+  cake_autorate_config:{status:'observed',download:rate,upload:rate},cake_autorate_summary:{status:'no_recent_record'},cake_autorate_changes:{status:'stale'}};
+ const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={detail}/>);
+ expect(screen.getByText('CAKE autorate: Service reported inactive; installation not established.')).toBeTruthy();
+ expect(screen.getByRole('table',{name:'Configured autorate rate limits (kbit/s)'})).toBeTruthy();
+ expect(screen.getByText(/not the effective running settings/)).toBeTruthy();
+ expect(screen.getByText(/No recent controller summary/)).toBeTruthy();
+ expect(screen.queryByText(/CAKE autorate: Service reported active/)).toBeNull();
+ rerender(<V2CollectorDetail productMode stream="services" detail={{...detail,services:{'cake-autorate':null}}}/>);
+ expect(screen.getByText('CAKE autorate: Service state not reported; controller data do not establish it.')).toBeTruthy();
+ rerender(<V2CollectorDetail productMode stream="services" detail={{...detail,services:{'cake-autorate':true}}}/>);
+ expect(screen.getByText('CAKE autorate: Service reported active; controller data are separate and do not establish applied kernel rates.')).toBeTruthy();
+});
+
+it('shows AdGuard service state independently of available, disabled and budget-omitted DNS aggregates',()=>{
+ const base={services:{adguardhome:false},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10};
+ const observed={status:'observed',queries:0,blocked_filtering:0,requested_window_s:3600,query_log_enabled:false};
+ const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={{...base,adguard_stats:observed}}/>);
+ expect(screen.getByText('AdGuard Home: Service reported inactive; installation not established.')).toBeTruthy();
+ expect(screen.getByRole('table',{name:'Aggregate DNS statistics (requested one-hour window)'})).toBeTruthy();
+ rerender(<V2CollectorDetail productMode stream="services" detail={{...base,adguard_stats_omitted:'combined_byte_budget'}}/>);
+ expect(screen.getByText('AdGuard Home: Service reported inactive; installation not established.')).toBeTruthy();
+ expect(screen.getByText('DNS statistics omitted by payload budget.')).toBeTruthy();
+ rerender(<V2CollectorDetail productMode stream="services" detail={{...base,services:{adguardhome:true},adguard_stats:{status:'disabled'}}}/>);
+ expect(screen.getByText('AdGuard Home: Service reported active; aggregate statistics are separate evidence.')).toBeTruthy();
+ expect(screen.getByText('AdGuard Home statistics: Aggregate export disabled')).toBeTruthy();
+ rerender(<V2CollectorDetail productMode stream="services" detail={{...base,services:{adguardhome:null},adguard_stats:{status:'disabled'}}}/>);
+ expect(screen.getByText('AdGuard Home: Service state not reported; aggregate statistics do not establish it.')).toBeTruthy();
+});
+
+it('rejects contradictory DNS budget omission combined with reported AdGuard aggregate or its source uptime',()=>{
+ const base={services:{adguardhome:false},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10};
+ const omitted={...base,adguard_stats_omitted:'combined_byte_budget'};
+ const reported={...base,adguard_stats:{status:'disabled'}};
+ expect(validateLocalCollectorDetail('services','partial',omitted)).toBe(true);
+ expect(validateLocalCollectorDetail('services','partial',reported)).toBe(true);
+ // Native core-wire emits omitted only in an else-if branch from serialized
+ // adguard_stats and its source uptime. No real source can report both.
+ expect(validateLocalCollectorDetail('services','partial',{...omitted,adguard_stats:{status:'disabled'}})).toBe(false);
+ expect(validateLocalCollectorDetail('services','partial',{...omitted,adguard_stats_uptime_s:10})).toBe(false);
 });
 
 it('shows autorate file limits separately from running service and absent DNS aggregates',()=>{
