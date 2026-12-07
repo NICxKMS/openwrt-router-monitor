@@ -233,7 +233,7 @@ async function openLegacyView(page:Page,section:string){
  await expect(page.getByRole('region',{name:section+' section',exact:true})).toBeVisible();
 }
 
-test('V2 owner workspace keeps data and controls separate from V1',async({page})=>{
+test('V2 owner workspace keeps data and controls separate from V1',async({page,baseURL})=>{
  test.setTimeout(process.env.NICX_VIEWPORT_SCREENSHOTS==='1'?300000:180000);
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
  const now=new Date().toISOString();
@@ -293,7 +293,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
 
  const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let catalogReads=0;const opaqueScope='uplink:'+'a'.repeat(32),retainedScope='uplink:'+'b'.repeat(32);let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureProducer=producerB;let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;let releaseRotation:()=>void=()=>{};const rotationHeld=new Promise<void>(r=>{releaseRotation=r;});const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
- page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
+ page.on('request',r=>{const url=new URL(r.url());if(url.origin===new URL(baseURL!).origin)modules.push(url.pathname);});
  const manifest:Record<string,{file:string}>|null=process.env.NICX_PROFILE==='1'?JSON.parse(await readFile('apps/dashboard/dist/.vite/manifest.json','utf8')):null;
  const loaded=(name:string)=>manifest?Object.entries(manifest).some(([source,entry])=>source.endsWith('/'+name+'.tsx')&&modules.includes('/'+entry.file)):modules.some(p=>p.endsWith('/'+name+'.tsx'));
  if(manifest){expect(Object.keys(manifest).some(p=>p.endsWith('/V2Workspace.tsx'))).toBe(true);expect(Object.keys(manifest).some(p=>p.endsWith('/AuthenticatedWorkspace.tsx'))).toBe(false);}
@@ -323,7 +323,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    }
    else if(path.endsWith('/rpc/owner_overview')){
     const requested=r.postDataJSON().p_device;expect([device,...(showOther?[otherDevice]:[])]).toContain(requested);
-    data={device_id:requested,observed_at:now,heartbeat_ms:60000,router_timezone:structureZone&&structureProducer===producerB?{zone:structureZone,producer_key:producerB,source_ms:10000,effective_at:now}:null,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},memory:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:2,policy_revision:2,values:{mem_total_kb:100,mem_available_kb:100}},
+    data={device_id:requested,observed_at:now,heartbeat_ms:60000,router_timezone:structureZone&&structureProducer===producerB?{zone:structureZone,producer_key:producerB,source_ms:10000,effective_at:now}:null,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,policy_revision:1,values:{cpu_pct:25+stateRevision-2,load1:1}},memory:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:2,policy_revision:2,values:{mem_total_kb:100,mem_available_kb:100}},
     traffic:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{rx_bytes_delta:maxCounter,tx_bytes_delta:'0'},interval_start_ms:9000,policy_revision:1},
     pressure:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:new Date(Date.parse(now)-241000).toISOString(),status:1,clock_quality:2,values:null,policy_revision:1,selective:{psi_some_avg10:0,psi_full_avg10:null}},
     wifi:{revision:'2',producer_key:producerA,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null},
@@ -514,7 +514,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    expect(r.postDataJSON()).toEqual({challenge:eraseChallenge,expected_revision:String(credentialRevision),confirmation:device});
    erased=true;data={ok:true,device_id:device};
   }
-  else if(path.endsWith('/enrollment'))data={token:'nxe_'+'a'.repeat(64),expires_at:now};
+  else if(path.endsWith('/enrollment'))data={token:'nxe_'+'a'.repeat(64),expires_at:new Date(Date.parse(now)+600000).toISOString()};
   await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
  });
  await page.route('**/api/v1/**',async route=>{throw new Error('Unexpected V1 API '+route.request().url());});
@@ -677,7 +677,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const collector=(name:string)=>page.getByRole('region',{name:name+' collector',exact:true});
  await expect(collector('CPU')).toContainText('6 points / 60 s · nominal spacing 10 s');
  await expect(collector('Memory')).toContainText('Partial');
- await expect(collector('Memory')).toContainText('Sample every 10 s');
+ await expect(collector('Memory')).toContainText('Applied cadence unknown');
  await expect(collector('Memory pressure & softnet')).toContainText('stale');
  await expect(collector('Wi-Fi')).toContainText('prior producer observation');
  await expect(collector('SQM')).toContainText('Unsupported');
@@ -1777,7 +1777,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
   }
   throw new Error('Unexpected fixture read '+p);
  });
- await page.route('**/api/v2/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(new URL(route.request().url()).pathname.endsWith('/enrollment')?{token:'nxe_'+'a'.repeat(64),expires_at:now.toISOString()}:{daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now.toISOString(),storage_status:'available',revoked:false,revision:'1'})}));
+ await page.route('**/api/v2/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(new URL(route.request().url()).pathname.endsWith('/enrollment')?{token:'nxe_'+'a'.repeat(64),expires_at:new Date(now.getTime()+600000).toISOString()}:{daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now.toISOString(),storage_status:'available',revoked:false,revision:'1'})}));
  await page.routeWebSocket('wss://fixture.supabase.co/**',socket=>socket.close());
  await page.clock.install({time:now});
  await page.goto('/#v2/Overview');
