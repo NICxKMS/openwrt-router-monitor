@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,it,expect,vi} from 'vitest';
-import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
+import {act,render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
 import {V2Diagnostics} from './V2Diagnostics';
 import {ownerApi} from '../lib/client';
 import {downloadV2Export} from '../lib/v2-export';
@@ -60,6 +60,72 @@ it('exports system diagnostic gauges and counters as mixed measurement evidence,
   expect(['json','csv']).toContain(format);
  }
  expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[0]===path+'/'+id)).toHaveLength(1);
+});
+it('keeps retained pending diagnostic request visible but does not cancel it after invalid owner HTTP200',async()=>{
+ const waiting={...completed,status:'pending',completed_at:null,producer_key:null,result_seq:null,failure_reason:null};
+ const calls:string[]=[];
+ let read=0;
+ vi.mocked(ownerApi).mockImplementation(async(url)=>{
+  calls.push(url);
+  if(url===path)return {requests:++read===1?[waiting]:read===2?[{...waiting,kind:'invalid-source-kind'}]:[waiting]};
+  if(url===path+'/'+id+'/cancel')return {ok:true};
+  throw Error('Unexpected request');
+ });
+ const {rerender}=render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ const cancel=await screen.findByRole('button',{name:'Cancel request'});
+ expect((cancel as HTMLButtonElement).disabled).toBe(false);
+ rerender(<V2Diagnostics deviceId={device} refreshBucket={1}/>);
+ await screen.findByText(/Invalid option|Invalid input|invalid-source-kind/);
+ expect(screen.getByText('Showing the last successful results.')).toBeTruthy();
+ expect(cancel).toBeTruthy();
+ expect((cancel as HTMLButtonElement).disabled).toBe(true);
+ fireEvent.click(cancel);
+ expect(calls.filter(x=>x.endsWith('/cancel'))).toHaveLength(0);
+ rerender(<V2Diagnostics deviceId={device} refreshBucket={2}/>);
+ await waitFor(()=>expect((cancel as HTMLButtonElement).disabled).toBe(false));
+ expect(screen.queryByText('Showing the last successful results.')).toBeNull();
+ fireEvent.click(cancel);
+ await waitFor(()=>expect(calls.filter(x=>x.endsWith('/cancel'))).toHaveLength(1));
+});
+it('disables cancelling a retained pending diagnostic job during unverified in-flight refresh',async()=>{
+ const waiting={...completed,status:'pending',completed_at:null,producer_key:null,result_seq:null,failure_reason:null};
+ let finish:(result:{requests:unknown[]})=>void=()=>{};
+ let read=0;const calls:string[]=[];
+ vi.mocked(ownerApi).mockImplementation((url)=>{
+  calls.push(url);
+  if(url===path)return ++read===1?Promise.resolve({requests:[waiting]}):new Promise(resolve=>{finish=resolve;});
+  if(url===path+'/'+id+'/cancel')return Promise.resolve({ok:true});
+  throw Error('Unexpected request');
+ });
+ const {rerender}=render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ const cancel=await screen.findByRole('button',{name:'Cancel request'});
+ expect((cancel as HTMLButtonElement).disabled).toBe(false);
+ rerender(<V2Diagnostics deviceId={device} refreshBucket={1}/>);
+ await screen.findByText(/Reading request status/);
+ expect((cancel as HTMLButtonElement).disabled).toBe(true);
+ fireEvent.click(cancel);
+ expect(calls.filter(x=>x.endsWith('/cancel'))).toHaveLength(0);
+ await act(async()=>finish({requests:[waiting]}));
+ await waitFor(()=>expect((cancel as HTMLButtonElement).disabled).toBe(false));
+ expect(calls.filter(x=>x.endsWith('/cancel'))).toHaveLength(0);
+});
+it.each([
+ ['unexpected unprojected backend metadata',{ok:true,request_id:id,secret_auth:'not SQL projected'}],
+ ['array result rather than object',[{ok:true}]],
+])('refuses diagnostic cancellation receipt HTTP200 %s before treating the action as confirmed',async(_label,reply)=>{
+ const waiting={...completed,status:'pending',completed_at:null,producer_key:null,result_seq:null,failure_reason:null};
+ let cancels=0;
+ vi.mocked(ownerApi).mockImplementation(async (url)=>{
+  if(url===path)return {requests:[waiting]};
+  if(url===path+'/'+id+'/cancel'){cancels++;return reply;}
+  throw Error('unexpected endpoint');
+ });
+ render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ const cancel=await screen.findByRole('button',{name:'Cancel request'});
+ fireEvent.click(cancel);
+ await screen.findByText('Cancellation was not confirmed. Refresh the request status before retrying.');
+ expect(cancels).toBe(1);
+ expect(screen.getByText(/Cancellation was not confirmed/)).toBeTruthy();
 });
 it('never treats an unconfirmed diagnostic cancellation as success, then retries only the same job',async()=>{
  const waiting={...completed,status:'pending',completed_at:null,producer_key:null,result_seq:null,failure_reason:null};

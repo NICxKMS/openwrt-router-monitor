@@ -68,11 +68,11 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
   finally{setBusy(false);setRevision(v=>v+1);}
  }
  async function cancel(id:string){
-  if(cancelBusy)return;
+  if(cancelBusy||busy||q.loading||q.refreshing||!!q.error||!!q.refreshError)return;
   setCancelBusy(id);setError('');
   try{
    const reply=await ownerApi(path+'/'+id+'/cancel');
-   if(!reply||typeof reply!=='object'||(reply as {ok?:unknown}).ok!==true)
+   if(!reply||typeof reply!=='object'||Array.isArray(reply)||Object.keys(reply).length!==1||!Object.hasOwn(reply,'ok')||(reply as {ok?:unknown}).ok!==true)
     throw new Error('Cancellation was not confirmed. Refresh the request status before retrying.');
   }
   catch(e){setError(actionError(e));}
@@ -104,7 +104,7 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
     <div className="product-incident-head"><div><h3>{labels[r.kind]}</h3><time className="small muted" dateTime={r.created_at}>Requested {when(r.created_at)}</time></div><span className="product-state-label" data-state={active(r)?'open':r.status==='failed'?'failed':'closed'}>{active(r)?<Clock3 size={15} aria-hidden="true"/>:r.status==='completed'?<CheckCircle2 size={15} aria-hidden="true"/>:r.status==='failed'?<AlertCircle size={15} aria-hidden="true"/>:<FileSearch size={15} aria-hidden="true"/>}{jobLabels[r.status]}</span></div>
     {r.completed_at&&<p className="small muted">Server receipt {when(r.completed_at)}</p>}
     {r.status==='expired'&&<p className="small muted">The request expired before a result was confirmed. Check the router's reporting status and local consent before retrying.</p>}
-    {(r.status==='pending'||r.status==='claimed')&&<div className="ui04-action-row"><p className="small muted">Expires {when(r.expires_at)}</p><Button variant="ghost" disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>{cancelBusy===r.id?'Cancellation pending…':'Cancel request'}</Button></div>}
+    {(r.status==='pending'||r.status==='claimed')&&<div className="ui04-action-row"><p className="small muted">Expires {when(r.expires_at)}</p><Button variant="ghost" disabled={busy||!!cancelBusy||q.loading||q.refreshing||!!q.error||!!q.refreshError} onClick={()=>void cancel(r.id)}>{cancelBusy===r.id?'Cancellation pending…':'Cancel request'}</Button></div>}
     {r.status==='failed'&&<p className="notice warn">{r.failure_reason==='capacity_priority'?'Snapshot rejected under storage pressure.':'Snapshot unavailable or exceeded the safe capture limit.'}</p>}
     {(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Button aria-expanded={opened===r.id} onClick={()=>setOpened(v=>v===r.id?null:r.id)}>{opened===r.id?'Hide result':'Inspect retained result'}</Button>}
     {opened===r.id&&(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Result deviceId={deviceId} id={r.id} kind={r.kind} completedAt={r.completed_at} revision={revision}/>}
