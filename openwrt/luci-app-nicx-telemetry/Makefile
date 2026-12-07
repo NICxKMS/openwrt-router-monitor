@@ -20,10 +20,14 @@ PKG_LICENSE:=MIT
 LUCI_MINIFY_JS:=0
 LUCI_MINIFY_CSS:=0
 
-# LuCI copies the source tree with its existing file modes. Git does not
-# preserve non-executable permission bits, so normalize only the four
-# public static payload files in the staged package, not the checkout.
+# LuCI's cp -pR preserves source directory and file modes. Git does
+# not track non-executable permission bits, so a private archive made with
+# umask 077 can otherwise ship unreadable public web/ACL directories (0700)
+# even when the static files themselves are 0644. Normalize only this
+# package's public htdocs/root subtree in its disposable build directory.
+# Never touch the source checkout, router, credentials or other packages.
 define Build/Prepare/luci-app-nicx-telemetry
+	find "$(PKG_BUILD_DIR)/htdocs" "$(PKG_BUILD_DIR)/root" -type d -exec chmod 0755 {} +
 	chmod 0644 "$(PKG_BUILD_DIR)/htdocs/luci-static/resources/nicx-telemetry.css" \
 		"$(PKG_BUILD_DIR)/htdocs/luci-static/resources/view/nicx-telemetry.js" \
 		"$(PKG_BUILD_DIR)/root/usr/share/luci/menu.d/luci-app-nicx-telemetry.json" \
