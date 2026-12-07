@@ -376,7 +376,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page,b
     const args=r.postDataJSON(),snap={active_producer:producerA,state_revision:'7',revision:'9007199254740995',retention_epoch:'7'};
     expect(args.p_device).toBe(device);expect(args.p_limit).toBe(100);expect(args.p_after).toBeNull();
     expect(args.p_snapshot).toEqual(exportReads===0?null:snap);exportReads++;
-    data={device_id:device,section:args.p_section,snapshot:snap,reset_required:false,observed_at:now,rows:[{rx_bytes:maxCounter,tx_bytes:'0'}],has_more:false,next:null};
+    data={device_id:device,section:args.p_section,snapshot:snap,reset_required:false,observed_at:now,rows:[{rx_bytes:maxCounter,tx_bytes:'0'}],has_more:false,next:null,numeric_encoding:'top-level SQL numbers are decimal strings; nested wire JSON preserves its original encoding',consistency:'telemetry revision guarded; mutable control rows observed per page; not a database backup'};
    }
    else if(path.endsWith('/rpc/observation_detail')){
     const args=r.postDataJSON();
