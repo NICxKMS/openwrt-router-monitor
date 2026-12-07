@@ -1,3 +1,4 @@
+import {validOffsetInstant} from './v2-date-guard';
 // Memory-only range cache. A cache hit is never rendered without an
 // authenticated server delta check. Bounds apply to serialized UTF-8 data;
 // JavaScript object overhead is not claimed to equal this byte count.
@@ -7,7 +8,7 @@ export type HistoryCursor={at:string;producer:string;seq:number};
 export type HistoryRow={producer_key?:string;seq?:number;policy_revision?:number;source_ms?:number;effective_at?:string;bucket?:string;bucket_end?:string;clock_quality?:number;status?:number;values?:Record<string,number|string|null>|null;event?:Record<string,unknown>|null;mean?:number|null;min?:number|null;max?:number|null;count?:number;sample_count?:number;valid_status_count?:number;secondary_mean?:number|null;secondary_min?:number|null;secondary_max?:number|null;secondary_count?:number;cpu_interval_mean?:number|null;cpu_window_ms?:number;rx_bytes?:string|null;tx_bytes?:string|null;rx_count?:number;tx_count?:number;rx_reported_interval_ms?:number;tx_reported_interval_ms?:number};
 export type HistoryResult={reset_required:boolean;revision:string;retention_epoch:string;generation?:string;rollup_epoch?:string;has_more?:boolean;cursor?:HistoryCursor|null;rows?:HistoryRow[];range_truncated?:boolean;retention_floor?:string};
 const decimal=(v:unknown):v is string=>typeof v==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
-const validTime=(v:unknown):v is string=>typeof v==='string'&&Number.isFinite(Date.parse(v));
+const validTime=validOffsetInstant;
 const subms=(at:string)=>Number((/\.(\d+)(?:Z|[+-]\d{2}(?::?\d{2})?)$/.exec(at)?.[1]??'').padEnd(6,'0').slice(3,6));
 function validRevision(r:HistoryResult){
  return decimal(r.revision)&&decimal(r.retention_epoch)&&(r.generation===undefined||decimal(r.generation)&&r.generation!=='0')&&

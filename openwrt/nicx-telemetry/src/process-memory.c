@@ -199,7 +199,9 @@ bool nv_capture_cgroups(int proc,int root,const struct nv_service_roots *roots,u
     if(!out||!roots||roots->count>NV_SERVICE_ROOTS)return false;
     memset(out,0,sizeof *out);out->attempted=true;
     char statbuf[16384];size_t n;struct nv_cpu_snapshot cpu;
-    if(nv_read_at(proc,"stat",statbuf,sizeof statbuf,&n)&&nv_cpu_parse(statbuf,n,0,&cpu)){
+    // Never treat a surviving subset as the online CPU denominator for
+    // service CPU percentages. Preserve unrelated service memory charges.
+    if(nv_read_at(proc,"stat",statbuf,sizeof statbuf,&n)&&nv_cpu_parse(statbuf,n,0,&cpu)&&!cpu.incomplete){
         for(size_t i=0;i<cpu.count;i++)if(cpu.rows[i].id>=0)out->cpu[out->cores++]=cpu.rows[i].id;
         qsort(out->cpu,out->cores,sizeof out->cpu[0],cg_cpu_cmp);
     }

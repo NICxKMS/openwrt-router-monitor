@@ -29,11 +29,48 @@ export const usageTotalsSchema=z.object({
  wall_coverage:wallCoverageSchema.optional(),
  unallocated_all_retained:z.object({rx_bytes:decimal,tx_bytes:decimal,rx_count:z.number().int().nonnegative().optional(),tx_count:z.number().int().nonnegative().optional(),rx_reported_interval_ms:duration.optional(),tx_reported_interval_ms:duration.optional()}),
 });
+// SQL billing_bounds clamps each independent calendar month to its last
+// real day. A one-month cycle is not a fixed number of hours or 30 days.
+function billingCivilBoundary(start:string,day:number,shift:number){
+ const at=new Date(start+'T00:00:00Z');
+ at.setUTCDate(1);
+ at.setUTCMonth(at.getUTCMonth()+shift);
+ const last=new Date(at);
+ last.setUTCMonth(last.getUTCMonth()+1);
+ last.setUTCDate(0);
+ at.setUTCDate(Math.min(day,last.getUTCDate()));
+ return at.toISOString().slice(0,10);
+}
 export const monthlyUsageSchema=z.object({
- mode:z.enum(['calendar_month','billing_cycle']),scope:trafficScopeSchema.default('combined'),start_date:z.string(),end_date:z.string(),
+ mode:z.enum(['calendar_month','billing_cycle']),scope:trafficScopeSchema.default('combined'),start_date:z.iso.date(),end_date:z.iso.date(),
  start_at:z.iso.datetime({offset:true}),end_at:z.iso.datetime({offset:true}),
- previous_start_date:z.string(),timezone:z.string(),billing_start_day:z.number().int().min(1).max(31),
+ previous_start_date:z.iso.date(),timezone:z.string(),billing_start_day:z.number().int().min(1).max(31),
+ // Preserve SQL-provided provenance when present. The gateway requires these
+ // fields for its live response; optional here preserves local fixture parity.
+ previous_start_at:z.iso.datetime({offset:true}).optional(),
+ reference:z.iso.datetime({offset:true}).optional(),computed_at:z.iso.datetime({offset:true}).optional(),
+ policy_effective_at:z.iso.datetime({offset:true}).nullable().optional(),start_day:z.number().int().min(1).max(31).optional(),
  quota_gb:z.number().int().positive().max(100000).nullable().optional(),policy_revision:z.string(),policy_scope:trafficScopeSchema.default('combined'),current:usageTotalsSchema,previous:usageTotalsSchema,
+}).superRefine((v,ctx)=>{
+ // SQL returns ordered civil calendar boundaries and offset-bearing instants.
+ // Never display/export an impossible date or reversed cycle as valid usage.
+ if(!(v.previous_start_date<v.start_date&&v.start_date<v.end_date)||
+    !(Date.parse(v.start_at)<Date.parse(v.end_at))||
+    v.previous_start_at!==undefined&&!(Date.parse(v.previous_start_at)<Date.parse(v.start_at)))
+  ctx.addIssue({code:'custom',message:'Invalid monthly billing calendar chronology'});
+ // Zod can run superRefine even after a malformed date field; don't throw
+ // from Date/ISO conversion when returning the original invalid-field issue.
+ if(!z.iso.date().safeParse(v.start_date).success||
+    !z.iso.date().safeParse(v.previous_start_date).success||
+    !z.iso.date().safeParse(v.end_date).success)return;
+ const cycleDay=v.mode==='calendar_month'?1:v.billing_start_day;
+ if((v.start_day!==undefined&&v.start_day!==cycleDay)||
+    v.start_date!==billingCivilBoundary(v.start_date,cycleDay,0)||
+    v.previous_start_date!==billingCivilBoundary(v.start_date,cycleDay,-1)||
+    v.end_date!==billingCivilBoundary(v.start_date,cycleDay,1)||
+    v.reference!==undefined&&
+    !(Date.parse(v.start_at)<=Date.parse(v.reference)&&Date.parse(v.reference)<Date.parse(v.end_at)))
+  ctx.addIssue({code:'custom',message:'Inconsistent monthly billing cycle boundaries'});
 }).refine(v=>v.policy_scope==='combined'||v.policy_scope===v.scope,{message:'Mismatched billing policy scope'});
 export type UsageTotals=z.infer<typeof usageTotalsSchema>;
 

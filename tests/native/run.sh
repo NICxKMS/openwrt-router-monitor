@@ -78,6 +78,10 @@ host_cc "${flags[@]}" "${san[@]}" -- "$src/core.c" "$src/clock.c" "$src/readers.
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
 "$out/wire" > "$out/items.jsonl"
 node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
+health_sources=("$src/core.c" "$src/health.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$tests/health-coverage-test.c")
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${health_sources[@]}" "${json_libs[@]}" -lm -o "$out/health-coverage"
+"$out/health-coverage" > "$out/health-coverage.jsonl"
+node --import tsx "$tests/health-coverage-validate.mts" < "$out/health-coverage.jsonl"
 uplink_core_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/uplink-core-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${uplink_core_sources[@]}" "${json_libs[@]}" -lm -o "$out/uplink-core"
 "$out/uplink-core" > "$out/uplink-core.jsonl"
@@ -91,6 +95,12 @@ pressure_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wi
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${pressure_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure"
 "$out/pressure" > "$out/pressure.jsonl"
 node --import tsx "$tests/pressure-validate.mts" < "$out/pressure.jsonl"
+# Real source-shaped mutation corpus: exact-length, nonterminated proc/kernel
+# text under sanitizers. Reuse already compiled pressure objects, no extra SDK.
+pressure_fault_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/pressure-fault-test.c")
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${pressure_fault_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure-fault"
+"$out/pressure-fault" > "$out/pressure-fault.log"
+cat "$out/pressure-fault.log"
 task_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/process-cpu-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${task_sources[@]}" "${json_libs[@]}" -lm -o "$out/tasks"
 "$out/tasks" > "$out/tasks.jsonl"
@@ -99,7 +109,7 @@ memory_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/pro
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${memory_sources[@]}" "${json_libs[@]}" -lm -o "$out/task-memory"
 "$out/task-memory" > "$out/task-memory.jsonl"
 node --import tsx "$tests/process-memory-validate.mts" < "$out/task-memory.jsonl"
-routing_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/routing-test.c")
+routing_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$src/wireguard.c" "$tests/routing-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${routing_sources[@]}" "${json_libs[@]}" -lm -o "$out/routing"
 "$out/routing" > "$out/routing.jsonl"
 node --import tsx "$tests/routing-validate.mts" < "$out/routing.jsonl"
@@ -129,6 +139,7 @@ cgroup_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/cgroup-test
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${cgroup_sources[@]}" "${json_libs[@]}" -lm -Wl,--wrap=nv_read_at -o "$out/cgroup"
 python3 "$tests/cgroup-fixture.py" "$out/cgroup" > "$out/cgroup.jsonl"
 node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup.jsonl"
+python3 -B "$tests/test_cgroup_parity.py"
 max_rich_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/max-rich-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${max_rich_sources[@]}" "${json_libs[@]}" -lm -o "$out/max-rich"
 "$out/max-rich" > "$out/max-rich.jsonl"
@@ -152,6 +163,11 @@ node --import tsx "$tests/event-validate.mts" < "$out/events.json"
 # Pinned libubox built by scripts/build-test-jshn.sh (same CI prerequisite).
 : "${NICX_HOST_UBOX_PREFIX:=${NICX_TEST_STAGING:-}}"
 : "${NICX_HOST_UBOX_PREFIX:?set host libubox prefix}"
+status_sources=("$src/core.c" "$src/health.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/scope.c" "$src/governor.c" "$tests/daemon-status-test.c")
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -ffunction-sections -fdata-sections -Wl,--gc-sections -- "${status_sources[@]}" "${json_libs[@]}" -lm -o "$out/daemon-status"
+"$out/daemon-status" > "$out/daemon-status.jsonl"
+node --import tsx "$tests/daemon-status-validate.mts" < "$out/daemon-status.jsonl"
+(cd "$repo/tests/router" && NICX_NATIVE_STATUS_FIXTURE="$out/daemon-status.jsonl" NICX_TEST_STAGING="$NICX_HOST_UBOX_PREFIX" python3 -m unittest -v test_envelope.Envelope.test_current_rpc_reads_actual_native_status_serializer)
 reader_sources=("$src/spool.c" "$src/core.c" "$src/clock.c" "$src/schedule.c" "$src/event.c" "$src/log-reader.c" "$tests/log-reader-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${reader_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/reader"
 timeout 10 "$out/reader" "$out/reader"
@@ -258,6 +274,11 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/pressure-target" > "$out/pressure-target.jsonl"
   node --import tsx "$tests/pressure-validate.mts" < "$out/pressure-target.jsonl"
   cmp "$out/pressure.jsonl" "$out/pressure-target.jsonl"
+  # Compare the real target ISA against host ASan/UBSan for the exact
+  # same deterministic malformed kernel-input corpus; no extra packages.
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/clock.c" "$tests/pressure-fault-test.c" -lm -o "$out/pressure-fault-target"
+  "${em[@]}" "$out/pressure-fault-target" > "$out/pressure-fault-target.log"
+  cmp "$out/pressure-fault.log" "$out/pressure-fault-target.log"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${task_sources[@]}" -ljson-c -lm -o "$out/tasks-target"
   "${em[@]}" "$out/tasks-target" > "$out/tasks-target.jsonl"
   node --import tsx "$tests/process-cpu-validate.mts" < "$out/tasks-target.jsonl"
@@ -303,7 +324,10 @@ if [[ ${1:-} == --target ]]; then
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${cgroup_sources[@]}" -ljson-c -lm -Wl,--wrap=nv_read_at -o "$out/cgroup-target"
   python3 "$tests/cgroup-fixture.py" "${em[@]}" "$out/cgroup-target" > "$out/cgroup-target.jsonl"
   node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup-target.jsonl"
-  cmp "$out/cgroup.jsonl" "$out/cgroup-target.jsonl"
+  # Separate host/QEMU executions legitimately produce different source clocks.
+  # Only the final source_ms + two exactly correlated uptime seconds may differ;
+  # all earlier observations remain byte-identical and every other leaf strict.
+  python3 -B "$tests/cgroup-parity.py" "$out/cgroup.jsonl" "$out/cgroup-target.jsonl"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${spool_sources[@]}" -ljson-c -lm -Wl,--wrap=readdir -o "$out/spool-target"
   "${em[@]}" "$out/spool-target" > "$out/spool-target.json"
   node --import tsx "$tests/spool-validate.mts" < "$out/spool-target.json"
@@ -334,7 +358,11 @@ if [[ ${1:-} == --target ]]; then
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${diagnostic_sources[@]}" -lubox -ljson-c -lm -o "$out/diagnostic-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${package_sources[@]}" -ljson-c -Wl,--wrap=lstat -o "$out/package-inventory-target"
   "${em[@]}" "$out/package-inventory-target"
-  printf '#!/bin/sh\nexec "%s" -cpu cortex-a53 -L "%s" -E LD_LIBRARY_PATH=/lib:/usr/lib "%s" "$@"\n' "$NICX_QEMU" "$NICX_TARGET_ROOT" "$out/diagnostic-target" > "$out/diagnostic-helper"
+  # The diagnostic fixture reads the O_NOFOLLOW `.package-mode` sidecar
+  # relative to argv[0]. QEMU normally changes guest argv[0] to the ELF
+  # path while the parent writes it for this wrapper. `-0` preserves the
+  # exact wrapper-selected identity; never forward a private env selector.
+  printf '#!/bin/sh\nexec "%s" -0 "%s" -cpu cortex-a53 -L "%s" -E LD_LIBRARY_PATH=/lib:/usr/lib "%s" "$@"\n' "$NICX_QEMU" "$out/diagnostic-helper" "$NICX_TARGET_ROOT" "$out/diagnostic-target" > "$out/diagnostic-helper"
   chmod 700 "$out/diagnostic-helper"
   timeout 15 "${em[@]}" "$out/diagnostic-target" "$out/diagnostic-helper" > "$out/diagnostic-target.jsonl"
   node --import tsx "$tests/diagnostic-validate.mts" < "$out/diagnostic-target.jsonl"

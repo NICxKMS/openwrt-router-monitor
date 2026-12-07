@@ -8,7 +8,7 @@ export const bootMetrics:Record<BootMetric,{label:string;unit:string;stream:numb
  download:{label:'Download interval rate',unit:'Mbit/s',stream:3},
  upload:{label:'Upload interval rate',unit:'Mbit/s',stream:3}
 };
-export type BootRow={producer_key:string;seq:number;source_ms:number;interval_start_ms:number|null;status:number;cpu_pct?:number|null;mem_available_kb?:number|null;temp_c?:number|null;rx_bytes_delta?:string|null;tx_bytes_delta?:string|null};
+export type BootRow={producer_key:string;seq:number;source_ms:number;interval_start_ms:number|null;status:number;cpu_pct?:number|null;mem_available_kb?:number|null;mem_total_kb?:number|null;temp_c?:number|null;rx_bytes_delta?:string|null;tx_bytes_delta?:string|null};
 export const BOOT_ROW_LIMIT=500,BOOT_PRODUCER_LIMIT=64,BOOT_BIN_MS=60000;
 export function validBootWindow(start:number,end:number){
  return Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&end>start&&end<=10000000000&&end-start<=3600;
@@ -22,7 +22,18 @@ function metricValue(row:BootRow,metric:BootMetric,startMs:number):number|null{
   return Number(BigInt(value))*8/(row.source_ms-row.interval_start_ms!)/1000;
  }
  const n=metric==='cpu'?row.cpu_pct:metric==='memory'?row.mem_available_kb:row.temp_c;
- return typeof n==='number'&&Number.isFinite(n)?n:null;
+ if(typeof n!=='number'||!Number.isFinite(n))return null;
+ // Match compact-runtime.sql observation CHECK bounds before charting
+ // unverified HTTP200 source values. Never clamp an impossible reading into
+ // an apparently valid measurement; zero and valid partials stay numeric.
+ if(metric==='cpu')return n>=0&&n<=100&&typeof row.interval_start_ms==='number'&&
+  Number.isSafeInteger(row.interval_start_ms)&&row.interval_start_ms>=0&&row.interval_start_ms<row.source_ms?n:null;
+ if(metric==='memory'){
+  const total=row.mem_total_kb;
+  return Number.isSafeInteger(n)&&n>=0&&typeof total==='number'&&
+   Number.isSafeInteger(total)&&total>0&&n<=total?n:null;
+ }
+ return n>=-100&&n<=200?n:null;
 }
 export function compareBootSamples(a:BootRow[],b:BootRow[],metric:BootMetric,start:number,end:number){
  if(!validBootWindow(start,end)||a.length>BOOT_ROW_LIMIT||b.length>BOOT_ROW_LIMIT)throw new Error('Choose a shorter, valid uptime window.');

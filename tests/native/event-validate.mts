@@ -3,11 +3,17 @@ import {readFileSync} from 'node:fs';
 import {batchV2Schema} from '../../packages/shared/src/v2/wire';
 import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
 const batch=batchV2Schema.parse(JSON.parse(readFileSync(0,'utf8')));
-assert.equal(batch.items.length,3);
+assert.equal(batch.items.length,4);
 const critical=batch.items.find(x=>x.stream==='critical')!;
 assert.equal(critical.detail.count,2);
 assert.equal(critical.detail.service,'kernel');
 assert.match(critical.detail.message,/Out of memory/);
+const reducedCritical=batch.items.find(x=>x.stream==='critical'&&x.detail.message_omitted==='byte_budget');
+assert(reducedCritical);
+assert.equal(reducedCritical.detail.count,1);
+assert.equal(reducedCritical.detail.service,'kernel');
+assert(!reducedCritical.detail.message.includes('"""'));
+
 const logs=batch.items.filter(x=>x.stream==='logs');
 assert.equal(logs.find(x=>x.detail.count===80)?.detail.message,'interface link up');
 assert.equal(logs.find(x=>x.detail.count===1)?.detail.message_omitted,'byte_budget');

@@ -527,7 +527,12 @@ it('restricts uplink billing scope to known roles and forwards it under the owne
   expect(String(url)).toMatch(/monthly_usage_summary$/);
   expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer '+jwt);
   expect(JSON.parse(String(init?.body))).toEqual({p_device:device,p_mode:'calendar_month',p_scope:'usbwan'});
-  return Response.json(monthlyReply({mode:'calendar_month',scope:'usbwan'}));
+  // Calendar month ignores the saved billing day 8; SQL reports day-one
+  // civil boundaries even when the selected policy has a different day.
+  return Response.json(monthlyReply({mode:'calendar_month',scope:'usbwan',
+   start_date:'2026-12-01',end_date:'2027-01-01',previous_start_date:'2026-11-01',
+   start_at:'2026-11-30T18:30:00Z',end_at:'2026-12-31T18:30:00Z',
+   previous_start_at:'2026-10-31T18:30:00Z',start_day:1}));
  });
  const app=createApp(f);
  const get=(scope:string)=>app.fetch(new Request('https://router.nicx.me/api/v2/devices/'+device+'/monthly-usage?mode=calendar_month&scope='+scope,{headers:{Authorization:'Bearer '+jwt}}),env);
@@ -643,10 +648,29 @@ it('rejects mismatched monthly billing scope, mode, revision, reference and inhe
  const get=()=>app.fetch(new Request(path+'/monthly-usage'+query,{headers:{Authorization:'Bearer '+jwt}}),env);
  const r=await get();expect(r.status).toBe(200);
  expect(await r.json()).toEqual(valid); // preserve exact bytes and SQL provenance
+ // SQL source can contain additional unreviewed metadata. A read-only
+ // response must expose only verified fields while retaining every legitimate
+ // exact byte, status, elapsed wall interval, previous period and SQL time.
+ const complete={...valid,start_day:8,current:{...billingTotals,
+  rx_count:2,tx_count:1,rx_reported_interval_ms:'60000',tx_reported_interval_ms:'40000',
+  unallocated_all_retained:{rx_bytes:null,tx_bytes:null,rx_count:0,tx_count:0,
+   rx_reported_interval_ms:'0',tx_reported_interval_ms:'0'},
+  wall_coverage:{elapsed_ms:'86400000',rx_observed_wall_ms:'60000',tx_observed_wall_ms:'40000',
+   rx_unconfirmed_ms:'86340000',tx_unconfirmed_ms:'86360000',
+   rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}};
+ reply={...complete,unverified_owner_private:'do-not-echo',
+  current:{...complete.current,unverified_dns_query:'private-dns-sentinel'}};
+ const sanitized=await get();
+ expect(sanitized.status).toBe(200);
+ expect(await sanitized.json()).toEqual(complete);
  for(const bad of [
   {...valid,scope:'combined'},{...valid,mode:'calendar_month'},
   {...valid,policy_revision:'2'},{...valid,reference:'2026-12-02T00:00:01Z'},
   {...valid,policy_effective_at:null},{...valid,quota_gb:100},
+  {...valid,start_date:'2026-02-30'},{...valid,end_date:'2026-11-31'},
+  {...valid,previous_start_date:'2026-09-31'},
+  {...valid,end_date:'2026-10-08'},{...valid,previous_start_date:'2026-12-08'},
+  {...valid,end_at:'2026-10-07T18:30:00Z'},{...valid,previous_start_at:'2026-11-07T18:30:01Z'},
   {...valid,current:{...billingTotals,rx_bytes_exact:9007199254740992}},
   {ok:true},
  ]){reply=bad;expect((await get()).status).toBe(503);}
@@ -661,10 +685,21 @@ it('rejects substituted or stale billing policy replies while allowing exact ide
   method:'PUT',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},
   body:JSON.stringify({scope:'usbwan',expected_revision:'3',start_day:25,timezone:'UTC'}),
  }),env);
- expect((await put()).status).toBe(200);
+ const success=await put();
+ expect(success.status).toBe(200);expect(await success.json()).toEqual(valid);
+ // A SQL mutation can already have committed when extra backend metadata
+ // appears. Return only parsed fields (no leak), not a false failed write.
+ reply={...valid,private_unverified:'do-not-expose'};
+ const normalized=await put();
+ expect(normalized.status).toBe(200);
+ expect(await normalized.json()).toEqual(valid);
+ // Malformed or substituted source-of-truth fields must remain rejected.
  for(const bad of [{...valid,scope:'combined'},{...valid,revision:'2'},{...valid,start_day:24},
   {...valid,timezone:'Asia/Kolkata'},{...valid,effective_at:null},{ok:true}]){
-  reply=bad;expect((await put()).status).toBe(503);
+  reply=bad;
+  const res=await put();
+  expect(res.status).toBe(503);
+  expect(JSON.stringify(await res.json())).not.toContain('do-not-expose');
  }
 });
 

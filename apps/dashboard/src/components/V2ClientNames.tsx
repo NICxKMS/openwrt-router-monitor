@@ -8,8 +8,16 @@ import {Button,Input,QueryState} from './ui/primitives';
 
 export function useClientNames(device:string,refresh:number){
  return useQuery(async signal=>{
-  const r=await db!.schema('monitor_v2').from('client_names').select('client_id,name').eq('device_id',device).order('client_id').limit(257).abortSignal(signal);
-  return {data:r.error?null:clientNamesSchema.parse(r.data),error:r.error};
+  const r=await db!.schema('monitor_v2').from('client_names').select('device_id,client_id,name').eq('device_id',device).order('client_id').limit(257).abortSignal(signal);
+  if(r.error)return {data:null,error:r.error};
+  // A query filter is not proof that every returned label belongs to this
+  // router. Verify the explicit owner source, then parse the exact label
+  // schema without adding owner identity to the user-visible data.
+  const rows=r.data as unknown;
+  if(!Array.isArray(rows)||rows.some(row=>!row||typeof row!=='object'||Array.isArray(row)||
+    Object.keys(row).length!==3||row.device_id!==device||!Object.hasOwn(row,'client_id')||!Object.hasOwn(row,'name')))
+    throw new Error('Client label owner readback was not verified.');
+  return {data:clientNamesSchema.parse(rows.map(row=>({client_id:row.client_id,name:row.name}))),error:null};
  },[device],[refresh]);
 }
 

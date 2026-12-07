@@ -1,3 +1,4 @@
+import {validOffsetInstant} from './v2-date-guard';
 import type {HistoryResult,HistoryRow} from './v2-history-cache';
 import {utcFloor,utcShift,type HistoryRange,type HistoryTier} from './v2-history-range';
 
@@ -12,7 +13,7 @@ function validMean(min:number,mean:number,max:number){
  const tolerance=Math.max(Math.abs(min),Math.abs(mean),Math.abs(max))*1e-9;
  return mean>=min-tolerance&&mean<=max+tolerance;
 }
-const instant=(v:unknown)=>typeof v==='string'?Date.parse(v):NaN;
+const instant=(v:unknown)=>validOffsetInstant(v)?Date.parse(v):NaN;
 
 /** Validate the full, independent rollup RPC snapshot before plotting or exporting.
  * SQL emits stream/range/tier and three revision fences. Rows are ordered,

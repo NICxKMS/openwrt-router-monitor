@@ -2,7 +2,9 @@ import {lazy,Suspense,useEffect,useId,useLayoutEffect,useRef,useState} from 'rea
 import {AlertCircle,CheckCircle2,History,ArrowUpRight} from 'lucide-react';
 import {incidentView,quotaInvestigation,type ViewIntent} from '../lib/v2-view-intent';
 import {useAction} from './Actions';
-import {alertMetricSchema,alertRuleMetrics,alertRuleSchema,maxAlertRules,validIncidentContext,type AlertRule,type AlertRuleInput} from '@nicx/shared/v2/alerts';
+import {alertMetricSchema,alertRuleMetrics,alertRuleSchema,eventTimeQualitySchema,maxAlertRules,validIncidentContext,type AlertRule,type AlertRuleInput} from '@nicx/shared/v2/alerts';
+import {trafficScopeSchema} from '@nicx/shared/v2/billing';
+import {validOffsetInstant} from '../lib/v2-date-guard';
 import {db,ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
 import {actionError} from '../lib/async';
@@ -32,15 +34,87 @@ function durationHint(seconds:number|undefined){
  for(const [unit,label] of units){const count=Math.floor(rest/unit);if(count)parts.push(count+label);rest%=unit;}
  return parts.join(' ');
 }
-type Incident={id:string;metric:string;rule_id:string|null;billing_scope:string|null;event_boot_id:string|null;event_time_quality:string|null;quota_cycle_start:string|null;quota_cycle_end:string|null;quota_policy_revision:string|null;quota_lower_bound_bytes:string|null;quota_limit_bytes:string|null;opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null};
-const ruleSelect='rule_id,default_rule,metric,enabled,operator,threshold,hysteresis,duration_s,max_gap_s,cooldown_s';
-const incidentSelect='id,metric,rule_id,billing_scope,event_boot_id,event_time_quality,quota_cycle_start,quota_cycle_end,quota_policy_revision,quota_lower_bound_bytes,quota_limit_bytes,opened_at,resolved_at,acknowledged_at,value';
-function readRules(raw:unknown):AlertRule[]{
+// Exact PostgREST owner projection; a filtered query alone is not proof of
+// row identity, complete fields or source chronology under an HTTP200.
+const incidentFields=['device_id','id','metric','rule_id','billing_scope','event_boot_id','event_time_quality',
+ 'quota_cycle_start','quota_cycle_end','quota_policy_revision','quota_lower_bound_bytes','quota_limit_bytes',
+ 'opened_at','resolved_at','acknowledged_at','value'] as const;
+type Incident={
+ device_id:string;id:string;metric:string;rule_id:string|null;billing_scope:string|null;
+ event_boot_id:string|null;event_time_quality:string|null;quota_cycle_start:string|null;quota_cycle_end:string|null;
+ quota_policy_revision:string|null;quota_lower_bound_bytes:string|null;quota_limit_bytes:string|null;
+ opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null;
+};
+const incidentUuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
+const sqlIncidentTime=(v:unknown):v is string=>typeof v==='string'&&validOffsetInstant(v)&&!/\.\d{7,}(?:Z|[+-]\d{2}:\d{2})$/.test(v);
+const exactQuotaBytes=(v:unknown):v is string=>typeof v==='string'&&/^(0|[1-9][0-9]{0,39})$/.test(v);
+function sourceNullable<T>(v:unknown,predicate:(v:unknown)=>v is T):v is T|null{return v===null||predicate(v);}
+function verifiedIncidentShape(value:unknown,device:string):value is Incident{
+ if(!value||typeof value!=='object'||Array.isArray(value))return false;
+ const row=value as Record<string,unknown>;
+ if(Object.keys(row).length!==incidentFields.length||incidentFields.some(key=>!Object.hasOwn(row,key)))return false;
+ return row.device_id===device&&incidentUuid(row.id)&&alertMetricSchema.safeParse(row.metric).success&&
+  sourceNullable(row.rule_id,incidentUuid)&&sourceNullable(row.event_boot_id,incidentUuid)&&
+  sourceNullable(row.event_time_quality,(v:unknown):v is string=>typeof v==='string'&&eventTimeQualitySchema.safeParse(v).success)&&
+  sourceNullable(row.billing_scope,(v:unknown):v is string=>typeof v==='string'&&trafficScopeSchema.safeParse(v).success)&&
+  sourceNullable(row.quota_cycle_start,sqlIncidentTime)&&sourceNullable(row.quota_cycle_end,sqlIncidentTime)&&
+  sourceNullable(row.quota_policy_revision,(v:unknown):v is string=>typeof v==='string'&&/^[1-9][0-9]{0,18}$/.test(v))&&
+  sourceNullable(row.quota_lower_bound_bytes,exactQuotaBytes)&&
+  sourceNullable(row.quota_limit_bytes,(v:unknown):v is string=>typeof v==='string'&&/^[1-9][0-9]{0,39}$/.test(v))&&
+  sqlIncidentTime(row.opened_at)&&sourceNullable(row.resolved_at,sqlIncidentTime)&&
+  sourceNullable(row.acknowledged_at,sqlIncidentTime)&&(row.value===null||typeof row.value==='number'&&Number.isFinite(row.value));
+}
+function incidentMicros(instant:string):bigint{
+ const fraction=/\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/.exec(instant)?.[1]??'';
+ return BigInt(Date.parse(instant))*1000n+BigInt(fraction.padEnd(6,'0').slice(3,6)||'0');
+}
+function compareIncidentOrder(a:Incident,b:Incident):number{
+ // SQL: resolved_at DESC NULLS FIRST, opened_at DESC, id ASC.
+ if((a.resolved_at===null)!==(b.resolved_at===null))return a.resolved_at===null?-1:1;
+ if(a.resolved_at!==null&&b.resolved_at!==null){
+  const first=incidentMicros(a.resolved_at),second=incidentMicros(b.resolved_at);
+  if(first!==second)return first>second?-1:1;
+ }
+ const first=incidentMicros(a.opened_at),second=incidentMicros(b.opened_at);
+ return first!==second?(first>second?-1:1):(a.id<b.id?-1:a.id>b.id?1:0);
+}
+function verifiedIncidents(raw:unknown,device:string):Incident[]{
+ if(!Array.isArray(raw)||raw.length>100)throw Error('Incident owner readback was not verified');
+ const rows:Incident[]=[],ids=new Set<string>();
+ for(const [i,value] of raw.entries()){
+  if(!verifiedIncidentShape(value,device))throw Error('Incident owner readback was not verified');
+  const row=value;
+  if(row.device_id!==device||ids.has(row.id)||(row.resolved_at!==null&&incidentMicros(row.resolved_at)<incidentMicros(row.opened_at))||
+     (row.acknowledged_at!==null&&incidentMicros(row.acknowledged_at)<incidentMicros(row.opened_at))||
+     (i>0&&compareIncidentOrder(rows[i-1],row)>0))throw Error('Incident owner readback was not verified');
+  ids.add(row.id);
+  const quota=[row.billing_scope,row.quota_cycle_start,row.quota_cycle_end,row.quota_policy_revision,row.quota_lower_bound_bytes,row.quota_limit_bytes];
+  const allQuota=quota.every(v=>v!==null),anyQuota=quota.some(v=>v!==null);
+  if(row.metric==='billing_quota'?!allQuota:anyQuota)throw Error('Incident quota readback was not verified');
+  if(allQuota&&(incidentMicros(row.quota_cycle_end!)<=incidentMicros(row.quota_cycle_start!)||BigInt(row.quota_lower_bound_bytes!)<BigInt(row.quota_limit_bytes!)))
+   throw Error('Incident quota readback was not verified');
+  if(!validIncidentContext({metric:row.metric,...(row.rule_id?{rule_id:row.rule_id}:{}),
+   ...(row.billing_scope?{billing_scope:row.billing_scope}:{}),
+   ...(row.quota_lower_bound_bytes?{quota_lower_bound_bytes:row.quota_lower_bound_bytes}:{}),
+   ...(row.quota_limit_bytes?{quota_limit_bytes:row.quota_limit_bytes}:{}),
+   ...(row.event_boot_id?{event_boot_id:row.event_boot_id}:{}),
+   ...(row.event_time_quality?{event_time_quality:row.event_time_quality}:{})}))
+   throw Error('Incident provenance readback was not verified');
+  rows.push(row);
+ }
+ return rows;
+}
+const ruleSelect='device_id,rule_id,default_rule,metric,enabled,operator,threshold,hysteresis,duration_s,max_gap_s,cooldown_s';
+const incidentSelect=incidentFields.join(',');
+function readRules(raw:unknown,device:string):AlertRule[]{
  if(!Array.isArray(raw)||raw.length>maxAlertRules)throw Error('Unexpected alert rule list');
  const ids=new Set<string>();
  return raw.map(row=>{
-  if(!row||typeof row.default_rule!=='boolean'||typeof row.rule_id!=='string')throw Error('Invalid alert rule identity');
-  const {default_rule,...input}=row;
+  if(!row||typeof row!=='object'||Array.isArray(row)||row.device_id!==device||
+     Object.keys(row).length!==ruleSelect.split(',').length||
+     ruleSelect.split(',').some(key=>!Object.hasOwn(row,key))||
+     typeof row.default_rule!=='boolean'||typeof row.rule_id!=='string')throw Error('Invalid alert rule identity');
+  const {default_rule,device_id:returnedDevice,...input}=row;
   const parsed=alertRuleSchema.parse(input);
   if(!parsed.rule_id||ids.has(parsed.rule_id))throw Error('Duplicate or missing alert rule identity');
   ids.add(parsed.rule_id);return {...parsed,rule_id:parsed.rule_id,default_rule};
@@ -143,8 +217,8 @@ export default function V2Alerts({id,refresh,onInvestigate,returnIncident,mode='
  const confirmationPanel=useRef<HTMLElement>(null),editorPanel=useRef<HTMLDivElement>(null),origin=useRef<HTMLElement|null>(null);
  useLayoutEffect(()=>{if(confirm)confirmationPanel.current?.focus();else if(editor)editorPanel.current?.focus();else if(origin.current){origin.current.focus();origin.current=null;}},[confirm,editor]);
  const reload=()=>setRev(v=>v+1);
- const rules=useQuery<AlertRule[]>(async signal=>{if(!showRules)return {data:null,error:null};const r=await db2().from('alert_rules').select(ruleSelect).eq('device_id',id).order('metric').order('rule_id').limit(maxAlertRules+1).abortSignal(signal);return {data:r.error?null:readRules(r.data),error:r.error};},[id,showRules],[refresh,rev]);
- const q=useQuery<Incident[]>(async signal=>{if(!showIncidents)return {data:null,error:null};const r=await db2().from('alert_incidents').select(incidentSelect).eq('device_id',id).order('resolved_at',{ascending:false,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(100).abortSignal(signal);if(!r.error&&(!Array.isArray(r.data)||r.data.length>100||r.data.some(a=>!alertMetricSchema.safeParse(a.metric).success)))throw Error('Unexpected incident list');return {data:r.data as Incident[]|null,error:r.error};},[id,showIncidents],[refresh,rev],true);
+ const rules=useQuery<AlertRule[]>(async signal=>{if(!showRules)return {data:null,error:null};const r=await db2().from('alert_rules').select(ruleSelect).eq('device_id',id).order('metric').order('rule_id').limit(maxAlertRules+1).abortSignal(signal);return {data:r.error?null:readRules(r.data,id),error:r.error};},[id,showRules],[refresh,rev]);
+ const q=useQuery<Incident[]>(async signal=>{if(!showIncidents)return {data:null,error:null};const r=await db2().from('alert_incidents').select(incidentSelect).eq('device_id',id).order('resolved_at',{ascending:false,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(100).abortSignal(signal);return {data:r.error?null:verifiedIncidents(r.data,id),error:r.error};},[id,showIncidents],[refresh,rev],true);
  const matching=(q.data??[]).filter(a=>(metricFilter==='all'||a.metric===metricFilter)&&(filter==='all'||(filter==='open'?!a.resolved_at:filter==='unacknowledged'?!a.acknowledged_at:!!a.resolved_at)));
  const categories=[...new Set(q.data?.map(a=>a.metric)??[])].sort((a,b)=>metricLabel(a).localeCompare(metricLabel(b))||a.localeCompare(b));
  const categoryAbsent=metricFilter!=='all'&&!categories.includes(metricFilter);
@@ -165,7 +239,7 @@ export default function V2Alerts({id,refresh,onInvestigate,returnIncident,mode='
  return <div className="stack">{error&&<p role="alert">{error}</p>}{showIncidents&&<Card className="ui04-incidents" title="Incidents" description="Latest 100, open first. Missing active receipts, cloud maintenance and reachability failures are distinct; no single warning proves a WAN outage.">
   {returnUnavailable&&<p ref={missingReturn} tabIndex={-1} role="status" className="notice">The original incident is no longer in the latest 100 retained incidents for this router.</p>}
   {mode==='incidents'&&q.data&&<div className="product-count-strip" aria-label="Returned incident counts">{([['all','Returned'],['open','Open'],['unacknowledged','Unacknowledged']] as const).map(([key,label])=><div className="product-count ui04-count-summary" key={key}><span>{label}</span><strong>{counts[key]}</strong></div>)}</div>}
-  <div className="monitor-filter-grid"><label>Incident filter <select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All returned incidents</option><option value="open">Open</option><option value="closed">Closed / recorded events</option>{mode==='incidents'&&<option value="unacknowledged">Unacknowledged</option>}</select></label>{mode==='incidents'&&<label>Incident category <select value={metricFilter} onChange={e=>setMetricFilter(e.target.value)}><option value="all">All categories</option>{categoryAbsent&&<option value={metricFilter}>{metricLabel(metricFilter)} (not in returned records)</option>}{categories.map(m=><option key={m} value={m}>{metricLabel(m)}</option>)}</select></label>}</div><p className="small muted">Filters apply only to the latest 100 returned incidents.</p>{q.data&&<p className="small" role="status">{matching.length} matching of {q.data.length} returned incidents.{categoryAbsent?' Selected category is not in the returned records.':''}</p>}<QueryState {...q}>{!q.data?.length?<div className="ui04-empty"><CheckCircle2 size={20} aria-hidden="true"/><p>No retained incidents.</p><p className="small muted">No incident records have been returned for this router.</p></div>:matching.map(a=><section className={"monitor-band monitor-incident"+(mode==="incidents"?" product-incident":"")} data-state={a.resolved_at?"closed":"open"} aria-label={"Incident "+a.id} id={"v2-incident-"+a.id} tabIndex={-1} key={a.id}><IncidentEvidence a={a} compact={mode==="incidents"}/><div className="product-incident-actions">{onInvestigate&&incidentView(a.metric,a.opened_at)&&<Button disabled={!!busy||!!editor} onClick={()=>{const quota=a.metric==='billing_quota'?quotaInvestigation(a.billing_scope,a.quota_cycle_start,a.quota_cycle_end,a.quota_policy_revision):null;const view=incidentView(a.metric,a.opened_at,Date.now(),quota);if(view)onInvestigate(view,a.id);}}>Investigate incident {mode==="incidents"&&<ArrowUpRight size={15} aria-hidden="true"/>}</Button>}{a.acknowledged_at?<p>Acknowledged</p>:<Button disabled={!!busy||!!editor} onClick={()=>void mutate('/alerts/'+a.id+'/ack','POST',a.id)}>{busy===a.id?'Acknowledging…':'Acknowledge'}</Button>}</div></section>)}</QueryState>
+  <div className="monitor-filter-grid"><label>Incident filter <select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All returned incidents</option><option value="open">Open</option><option value="closed">Closed / recorded events</option>{mode==='incidents'&&<option value="unacknowledged">Unacknowledged</option>}</select></label>{mode==='incidents'&&<label>Incident category <select value={metricFilter} onChange={e=>setMetricFilter(e.target.value)}><option value="all">All categories</option>{categoryAbsent&&<option value={metricFilter}>{metricLabel(metricFilter)} (not in returned records)</option>}{categories.map(m=><option key={m} value={m}>{metricLabel(m)}</option>)}</select></label>}</div><p className="small muted">Filters apply only to the latest 100 returned incidents.</p>{q.data&&<p className="small" role="status">{matching.length} matching of {q.data.length} returned incidents.{categoryAbsent?' Selected category is not in the returned records.':''}</p>}<QueryState {...q}>{!q.data?.length?<div className="ui04-empty"><CheckCircle2 size={20} aria-hidden="true"/><p>No retained incidents.</p><p className="small muted">No incident records have been returned for this router.</p></div>:matching.map(a=><section className={"monitor-band monitor-incident"+(mode==="incidents"?" product-incident":"")} data-state={a.resolved_at?"closed":"open"} aria-label={"Incident "+a.id} id={"v2-incident-"+a.id} tabIndex={-1} key={a.id}><IncidentEvidence a={a} compact={mode==="incidents"}/><div className="product-incident-actions">{onInvestigate&&incidentView(a.metric,a.opened_at)&&<Button disabled={!!busy||!!editor||q.refreshing||!!q.refreshError} onClick={()=>{const quota=a.metric==='billing_quota'?quotaInvestigation(a.billing_scope,a.quota_cycle_start,a.quota_cycle_end,a.quota_policy_revision):null;const view=incidentView(a.metric,a.opened_at,Date.now(),quota);if(view)onInvestigate(view,a.id);}}>Investigate incident {mode==="incidents"&&<ArrowUpRight size={15} aria-hidden="true"/>}</Button>}{a.acknowledged_at?<p>Acknowledged</p>:<Button disabled={!!busy||!!editor||q.refreshing||!!q.refreshError} onClick={()=>void mutate('/alerts/'+a.id+'/ack','POST',a.id)}>{busy===a.id?'Acknowledging…':'Acknowledge'}</Button>}</div></section>)}</QueryState>
   {q.data?.length&&!matching.length?<p>No matching incidents in the returned records.</p>:null}
  </Card>}{showRules&&<><Card className="ui04-rules" title="Threshold rules" description="Independent rules, including multiple rules for a metric. Changes or deletion close existing rule incidents without implying the measurement recovered.">
   <QueryState {...rules}>{unconfirmed&&<p className="notice warn">A previous rule save was not confirmed. Review the returned rules before resuming the existing draft.</p>}<p>{rules.data?.length??0} of {maxAlertRules} rules</p>

@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {overviewSchema,receiptFreshness,type Overview} from '@nicx/shared/v2/overview';
-import {ageLabel,cadenceLabel,coreValues,exactBytes,intervalMbps,memoryUsed,observationState,currentStructuralZone,measuredInterval,currentSelective,reportedQueue,observationTimeLabel} from './v2-live';
+import {ageLabel,cadenceLabel,coreValues,exactBytes,intervalMbps,memoryUsed,observationState,currentStructuralZone,measuredInterval,currentMeasuredInterval,currentSelective,reportedQueue,observationTimeLabel} from './v2-live';
 
 const at='2026-12-02T06:30:00Z';
 function fixture():Overview{
@@ -9,7 +9,7 @@ function fixture():Overview{
  cadence:{revision:7,streams:{cpu:{sample_ms:10000,publish_ms:60000,points:6},memory:{sample_ms:10000,publish_ms:60000,points:0},wifi:{sample_ms:60000,publish_ms:300000,points:0}}},
  maintenance:{last_run_at:at,gap_started_at:null,gap_detected_at:null,status:'current'}});
 }
-const obs=(status=1,age=0,producer='2',clock_quality=2)=>({revision:'1',producer_key:producer,source_ms:1000,effective_at:new Date(Date.parse(at)-age).toISOString(),status,clock_quality,values:{cpu_pct:0}});
+const obs=(status=1,age=0,producer='2',clock_quality=2)=>({revision:'1',producer_key:producer,source_ms:1000,effective_at:new Date(Date.parse(at)-age).toISOString(),status,clock_quality,policy_revision:7,values:{cpu_pct:0}});
 describe('live snapshot semantics',()=>{
  it('distinguishes absent, disabled, unsupported, unavailable, skipped and partial',()=>{
   const o=fixture();
@@ -22,6 +22,26 @@ describe('live snapshot semantics',()=>{
   }
   o.cadence=null;
   expect(observationState(o,'cpu').policy).toBe('unknown');
+ });
+ it('does not present prior producer CPU, memory or traffic as current after an accepted replacement',()=>{
+  const o=fixture();
+  o.live!.summary.cpu=obs(1,0,'1');
+  o.live!.summary.memory={...obs(1,0,'1'),values:{mem_total_kb:512000,mem_available_kb:194000}};
+  o.live!.summary.traffic={...obs(1,0,'1'),source_ms:60000,interval_start_ms:10000,
+   values:{rx_bytes_delta:'125000',tx_bytes_delta:'0'}};
+  for(const stream of ['cpu','memory','traffic']){
+   expect(observationState(o,stream).prior).toBe(true);
+   expect(coreValues(o,stream)).toBeNull();
+  }
+  expect(measuredInterval(o.live!.summary.traffic)).toBe(50); // retained source interval valid for history
+  expect(currentMeasuredInterval(o,'traffic')).toBeNull(); // never use it for current vital
+  o.live!.summary.cpu.producer_key='2';
+  o.live!.summary.memory.producer_key='2';
+  o.live!.summary.traffic.producer_key='2';
+  expect(coreValues(o,'cpu')).toEqual({cpu_pct:0});
+  expect(coreValues(o,'memory')).toEqual({mem_total_kb:512000,mem_available_kb:194000});
+  expect(coreValues(o,'traffic')).toEqual({rx_bytes_delta:'125000',tx_bytes_delta:'0'});
+  expect(currentMeasuredInterval(o,'traffic')).toBe(50);
  });
  it('uses each publication policy, independent receipt freshness and exact stale boundary',()=>{
   const o=fixture();
@@ -82,7 +102,48 @@ describe('structural timezone provenance',()=>{
 describe('additive overview contract',()=>{
  it('does not judge a previous policy against the new policy threshold',()=>{
   const o=fixture();o.live!.summary.cpu={...obs(1,120001),policy_revision:6};
-  expect(observationState(o,'cpu')).toMatchObject({priorPolicy:true,freshness:'different policy revision · freshness threshold unknown'});
+  expect(observationState(o,'cpu')).toMatchObject({priorPolicy:true,policy:'unknown',freshness:'different policy revision · freshness threshold unknown'});
+ });
+ it('does not claim disabled or enabled when an active producer reports a different policy revision',()=>{
+  const o=fixture();
+  // The latest SQL owner overview can contain a preceding cadence snapshot
+  // while a newer collector observation is already committed for this producer.
+  o.live!.summary.connectivity={...obs(2,1),policy_revision:8};
+  expect(observationState(o,'connectivity')).toMatchObject({
+   quality:'Partial',policy:'unknown',priorPolicy:true,
+   freshness:'different policy revision · freshness threshold unknown'
+  });
+  o.live!.summary.cpu={...obs(1,1),policy_revision:8};
+  expect(observationState(o,'cpu').policy).toBe('unknown');
+  // Matching same-producer policy revision confirms the known enabled stream
+  // and allows known absence to retain the existing native disabled meaning.
+  o.live!.summary.cpu.policy_revision=7;
+  o.live!.summary.connectivity.policy_revision=7;
+  expect(observationState(o,'cpu').policy).toBe('enabled');
+  expect(observationState(o,'connectivity').policy).toBe('disabled');
+  // A different producer still cannot establish current measurement freshness.
+  o.live!.summary.cpu.producer_key='1';
+  expect(observationState(o,'cpu')).toMatchObject({prior:true,freshness:'prior producer observation'});
+ });
+ it('does not infer disabled, enabled, or current freshness for retained observations with null or missing policy revisions',()=>{
+  const o=fixture();
+  o.live!.summary.connectivity={...obs(2),policy_revision:null};
+  expect(observationState(o,'connectivity')).toMatchObject({
+   policy:'unknown',priorPolicy:true,
+   freshness:'observation policy revision not reported · freshness threshold unknown'
+  });
+  const {policy_revision: _unknown,...withoutRevision}=obs(1);
+  o.live!.summary.cpu=withoutRevision;
+  expect(observationState(o,'cpu')).toMatchObject({
+   policy:'unknown',priorPolicy:true,
+   freshness:'observation policy revision not reported · freshness threshold unknown'
+  });
+  // A missing current observation is not a conflicting observation:
+  // the native full-map cadence can still establish an unlisted stream.
+  delete o.live!.summary.connectivity;
+  expect(observationState(o,'connectivity')).toMatchObject({policy:'disabled',priorPolicy:false,quality:'Never observed'});
+  o.cadence=null;
+  expect(observationState(o,'cpu').policy).toBe('unknown');
  });
  it('uses measured monotonic interval and refuses absent or invalid durations',()=>{
   expect(measuredInterval({...obs(),source_ms:11000,interval_start_ms:1000})).toBe(10);

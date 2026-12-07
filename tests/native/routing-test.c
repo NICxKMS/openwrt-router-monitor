@@ -21,6 +21,24 @@ int main(void){
     assert(r.link[0].counts[0]==UINT64_C(9007199254740993)&&r.link[0].counts[7]==UINT64_MAX);
     r.link[0].ethernet=true;r.link[0].have_carrier=r.link[0].carrier=r.link[0].have_speed=true;r.link[0].speed=1000;r.link[0].duplex=1;
     emit(4097);emit(800);
+    // Exercise actual fixed-source WireGuard latest-handshakes parsing,
+    // then verify keys/endpoints never reach routed telemetry.
+    const char handshakes[]="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\t0\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\t900\n";
+    struct nv_wg parsed;
+    assert(nv_wg_parse(handshakes,sizeof handshakes-1,1000,&parsed));
+    assert(parsed.status==NV_WG_OBSERVED&&parsed.peers==2&&parsed.ever==1&&parsed.recent==1&&parsed.youngest==100&&parsed.time_valid);
+    r.route[1].wg=parsed;emit(4097);
+    // Successful empty WireGuard source is an observed zero-peer interface,
+    // unlike unavailable binary/source or a failed handshake read.
+    assert(nv_wg_parse("",0,1000,&parsed)&&parsed.time_valid&&parsed.status==NV_WG_OBSERVED&&parsed.peers==0);
+    r.route[1].wg=parsed;emit(4097);
+    assert(nv_wg_parse(handshakes,sizeof handshakes-1,0,&parsed)&&!parsed.time_valid&&parsed.peers==2&&parsed.ever==1);
+    r.route[1].wg=parsed;emit(4097);
+    r.route[1].wg=(struct nv_wg){.status=NV_WG_FAILED};emit(4097);
+    // A measured Ethernet carrier=false is distinct from carrier unknown.
+    // Speed and duplex are legitimately absent while the link is down.
+    r.link[0].carrier=false;r.link[0].have_speed=false;r.link[0].duplex=0;
+    emit(4097);
     const char bad[]="Inter-| Receive | Transmit\n face errs colls\n eth0: 1 2 18446744073709551616 4 5 6 7 8 9 10 11 12 13 14 15 16\n";
     assert(!nv_link_errors_parse(bad,sizeof bad-1,&r));
     assert(!nv_route_name("192.0.2.1",16)&&!nv_route_name("nxd_secret",16));

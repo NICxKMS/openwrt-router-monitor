@@ -42,6 +42,14 @@ int main(void){
     assert(!nv_read_at(d,"../etc/passwd",scratch,sizeof scratch,&len));
     struct nv_cpu_capture c;
     assert(nv_capture_cpu(d,scratch,sizeof scratch,&c)&&c.stat_valid&&c.load_valid&&c.stat.source_ms==c.source_ms);
+    int statfile=openat(d,"stat",O_WRONLY|O_TRUNC|O_CLOEXEC);assert(statfile>=0);
+    const char partial[]="cpu 1 2 3 4 5 6 7 8 0 0\ncpu0 1 2 3 4 5 6 7 8 0 0\ncpu1 malformed 2 3 4 5 6 7 8 0 0\n";
+    assert(write(statfile,partial,sizeof partial-1)==(ssize_t)(sizeof partial-1)&&!close(statfile));
+    assert(nv_capture_cpu(d,scratch,sizeof scratch,&c)&&c.stat_valid&&c.stat.incomplete&&c.stat.count==2&&c.load_valid);
+    statfile=openat(d,"stat",O_WRONLY|O_TRUNC|O_CLOEXEC);assert(statfile>=0);
+    const char restored[]="cpu 2 2 3 4 5 6 7 8 0 0\ncpu0 2 2 3 4 5 6 7 8 0 0\ncpu1 2 2 3 4 5 6 7 8 0 0\n";
+    assert(write(statfile,restored,sizeof restored-1)==(ssize_t)(sizeof restored-1)&&!close(statfile));
+    assert(nv_capture_cpu(d,scratch,sizeof scratch,&c)&&c.stat_valid&&!c.stat.incomplete&&c.stat.count==3&&c.load_valid);
     assert(!unlinkat(d,"stat",0));
     assert(nv_capture_cpu(d,scratch,sizeof scratch,&c)&&!c.stat_valid&&c.load_valid);
     struct nv_memory m;uint64_t source;bool valid;

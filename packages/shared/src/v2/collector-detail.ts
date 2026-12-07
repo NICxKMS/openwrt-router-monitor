@@ -117,6 +117,12 @@ const services=obj({services:obj({dnsmasq:serviceFlag,odhcpd:serviceFlag,sysntpd
  service_checks:obj({firewall:z.enum(['nft_unavailable','nft_table_present','nft_query_unknown','nft_table_absent']),'adblock-fast':z.enum(['procd_status_unavailable','procd_status_success','procd_status_stopped','procd_status_failed','procd_status_transition'])}),
  source_uptime_s:n,cake_autorate_config:autorateConfig.optional(),cake_autorate_summary:autorateSummary.optional(),cake_autorate_changes:autorateChanges.optional(),adguard_stats:obj({status:z.enum(['disabled','invalid_configuration','query_failed','invalid_response','observed','authentication_required']),queries:count.optional(),blocked_filtering:count.optional(),requested_window_s:z.literal(3600).optional(),blocked_pct:pct.optional(),average_processing_ms:n.max(3600000).optional(),protection:obj({safe_browsing:count.optional(),safe_search:count.optional(),parental:count.optional()}).refine(v=>Object.keys(v).length>0).optional(),query_log_enabled:z.boolean().nullable().optional(),query_log_sample:dnsSample.optional()}).optional(),adguard_stats_uptime_s:n.optional(),adguard_stats_omitted:z.literal('combined_byte_budget').optional()}).superRefine((v,c)=>{
  if((v.cake_autorate_summary?.status==='observed'||v.cake_autorate_changes?.status==='observed')&&v.services['cake-autorate']!==true)c.addIssue({code:'custom',message:'Controller summary requires running service evidence'});
+ // Native C wire emits this omission marker only if it cannot include any DNS
+ // aggregate. Never accept an HTTP200 row that claims both measured and omitted.
+ if(v.adguard_stats_omitted&&(v.adguard_stats!==undefined||v.adguard_stats_uptime_s!==undefined))c.addIssue({code:'custom',message:'DNS statistics cannot be both omitted and reported'});
+ // Production C emits an aggregate and its source uptime as one observation.
+ // Neither is a valid stand-alone source for an authenticated HTTP200 detail.
+ if((v.adguard_stats===undefined)!==(v.adguard_stats_uptime_s===undefined))c.addIssue({code:'custom',message:'DNS aggregate requires matching source uptime'});
  const a=v.adguard_stats;if(!a)return;
  if(a.status==='observed'?(a.queries===undefined||a.blocked_filtering===undefined||a.blocked_filtering>a.queries||a.requested_window_s!==3600):[a.queries,a.blocked_filtering,a.requested_window_s,a.blocked_pct,a.average_processing_ms,a.protection,a.query_log_enabled,a.query_log_sample].some(x=>x!==undefined))
  c.addIssue({code:'custom',message:'Inconsistent DNS statistics'});
@@ -156,7 +162,13 @@ const zramBase={name:zramName,original_bytes:count,compressed_bytes:count,alloca
 const memActivity=obj({uptime_s:n,window_s:n.positive().nullable(),detail_omitted:z.literal('combined_byte_budget').optional(),vm:z.array(obj({name:vmName,total:count,delta:nullableCount,per_s:n.nullable()})).max(22),
  slab:obj({total_kb:nullableCount,reclaimable_kb:nullableCount,unreclaimable_kb:nullableCount,reclaimable_delta_kb:signedCount.nullable(),unreclaimable_delta_kb:signedCount.nullable()}),
  swap:obj({total_kb:nullableCount,free_kb:nullableCount}),
- psi:z.array(obj({resource:z.enum(['cpu','memory','io']),scope:z.enum(['some','full']),avg10:pct.nullable(),avg60:pct.nullable(),avg300:pct.nullable(),total_usec:count,delta_usec:nullableCount,interval_pct:pct.nullable()})).max(5),
+ psi:z.array(obj({resource:z.enum(['cpu','memory','io']),scope:z.enum(['some','full']),avg10:pct.nullable(),avg60:pct.nullable(),avg300:pct.nullable(),total_usec:nullableCount,delta_usec:nullableCount,interval_pct:pct.nullable()}).superRefine((v,c)=>{
+  // Independent valid PSI averages must survive an absent cumulative total.
+  // No total means no delta/interval, and a wholly empty row is not evidence.
+  if(v.total_usec===null&&(v.delta_usec!==null||v.interval_pct!==null||
+     [v.avg10,v.avg60,v.avg300].every(x=>x===null)))
+   c.addIssue({code:'custom',message:'Incomplete PSI source cannot claim an interval or empty row'});
+ })).max(5),
  zram:z.array(obj({...zramBase,limit_bytes:nullableCount,peak_bytes:nullableCount,same_pages:nullableCount,pages_compacted:nullableCount,huge_pages:nullableCount,huge_pages_since:nullableCount,compression_ratio:n.nullable(),effective_ratio:n.nullable(),failed_reads:nullableCount.optional(),failed_writes:nullableCount.optional(),invalid_io:nullableCount.optional(),notify_free:nullableCount.optional()})).max(4),
 }).superRefine((v,c)=>{
  if((v.detail_omitted&&(v.vm.length!==0||v.zram.length!==0))||new Set(v.vm.map(x=>x.name)).size!==v.vm.length||new Set(v.psi.map(x=>x.resource+':'+x.scope)).size!==v.psi.length||v.psi.some(x=>x.resource==='cpu'&&x.scope==='full')||new Set(v.zram.map(x=>x.name)).size!==v.zram.length||

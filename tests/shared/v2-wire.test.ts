@@ -180,8 +180,15 @@ it('validates rich queue, service, routing and process projections without priva
  const route={routing_status:{status:'observed',total_interfaces:1,rows:[{interface:'wan',protocol:'dhcp',up:true}]},routing_status_uptime_s:10};
  expect(observationSchema.safeParse(item('routing',route)).success).toBe(true);
  expect(observationSchema.safeParse(item('routing',{...route,routing_status:{...route.routing_status,rows:[{...route.routing_status.rows[0],address:'192.168.0.1'}]}})).success).toBe(false);
- const services={services:{dnsmasq:true,firewall:null},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,adguard_stats:{status:'observed',queries:100,blocked_filtering:0,requested_window_s:3600,blocked_pct:0}};
+ const services={services:{dnsmasq:true,firewall:null},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,adguard_stats_uptime_s:10,adguard_stats:{status:'observed',queries:100,blocked_filtering:0,requested_window_s:3600,blocked_pct:0}};
  expect(observationSchema.safeParse(item('services',services)).success).toBe(true);
+ // The native C serializer never emits these independent source-impossible
+ // shapes, even when the HTTP envelope and individual fields look valid.
+ const fromSource={services:services.services,service_checks:services.service_checks,source_uptime_s:services.source_uptime_s};
+ expect(observationSchema.safeParse(item('services',{...fromSource,adguard_stats_uptime_s:10})).success).toBe(false);
+ expect(observationSchema.safeParse(item('services',{...fromSource,adguard_stats:services.adguard_stats})).success).toBe(false);
+ expect(observationSchema.safeParse(item('services',{...fromSource,adguard_stats_omitted:'combined_byte_budget'})).success).toBe(true);
+ expect(observationSchema.safeParse(item('services',{...services,adguard_stats_omitted:'combined_byte_budget'})).success).toBe(false);
  const rate={min_kbps:10000,base_kbps:25000,max_kbps:95000};
  const auto={...services,services:{'cake-autorate':true},cake_autorate_config:{status:'observed',download:rate,upload:rate}};
  expect(observationSchema.safeParse(item('services',auto)).success).toBe(true);
@@ -418,7 +425,7 @@ it('keeps task names in the source grammar after privacy projection and rejects 
 it('retains explicit failed routing and service provenance without implying observations',()=>{
  const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null};
  const failed={routing_status:{status:'query_failed',total_interfaces:0,rows:[]},routing_status_uptime_s:10};
- const service={services:{dnsmasq:null,firewall:null},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,adguard_stats:{status:'disabled'}};
+ const service={services:{dnsmasq:null,firewall:null},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,adguard_stats_uptime_s:10,adguard_stats:{status:'disabled'}};
  for(const [stream,detail] of [['routing',failed],['services',service]] as const){
   const item={...base,stream,detail,status:'unavailable'};
   expect(observationSchema.safeParse(item).success).toBe(true);
@@ -448,6 +455,34 @@ it('distinguishes empty hardware placeholders from observed zero counters',()=>{
  }
 });
 
+
+it('retains independent partial PSI averages without fabricating cumulative totals or intervals',()=>{
+ const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null,stream:'pressure'};
+ const mem={uptime_s:10,window_s:null,vm:[],
+  slab:{total_kb:null,reclaimable_kb:null,unreclaimable_kb:null,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},
+  swap:{total_kb:null,free_kb:null},zram:[]};
+ const avg={resource:'memory',scope:'some',avg10:1.23,avg60:0.5,avg300:0.12,
+  total_usec:null,delta_usec:null,interval_pct:null};
+ const softnet={uptime_s:10,window_s:null,cores:[],softirq:[],invalid_rows:0,omitted_rows:0};
+ const make=(source:unknown,status='partial')=>({...base,status,detail:{source_uptime_s:10,memory_activity:source,softnet}});
+ const partial={...mem,psi:[avg]};
+ expect(observationSchema.safeParse(make(partial)).success).toBe(true);
+ expect(observationSchema.safeParse(make({...partial,window_s:10})).success).toBe(true);
+ expect(observationSchema.safeParse(make(partial,'unavailable')).success).toBe(false);
+ const impossible=[
+  {...avg,avg10:null,avg60:null,avg300:null},
+  {...avg,delta_usec:0},
+  {...avg,interval_pct:0},
+  {...avg,delta_usec:3,interval_pct:2},
+  {...avg,resource:'cpu',scope:'full'},
+  {...avg,total_usec:-1},
+ ];
+ for(const p of impossible)expect(observationSchema.safeParse(make({...mem,psi:[p]})).success).toBe(false);
+ // A genuinely known cumulative zero remains different from a missing one.
+ expect(observationSchema.safeParse(make({...mem,psi:[{...avg,total_usec:0}]})).success).toBe(true);
+ // Missing averages and missing total together cannot establish a sample.
+ expect(observationSchema.safeParse(make({...mem,psi:[]})).success).toBe(false);
+});
 
 it('does not count pressure timestamps or invalid rows as measured data',()=>{
  const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null,stream:'pressure'};

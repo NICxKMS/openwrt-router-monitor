@@ -78,6 +78,20 @@ int main(void){
     assert(nv_spool_reserve_event(&q,19,&seq)&&nv_spool_fail_event(&q,19,seq,NV_FAILED));
     assert(!nv_spool_fail_event(&q,19,seq,NV_FAILED)&&q.state.loss[18][NV_FAILED]==1);
     reopen(fd);assert(q.state.loss[18][NV_FAILED]==1);
+    // All 17 supported periodic streams, including an independent count
+    // schedule, must survive source -> structural spool -> wire -> receipt.
+    r.state.revision=3;
+    for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)r.state.row[i].policy=nv_default(i+1);
+    r.state.row[1].policy=(struct nv_policy){true,NV_COUNT,60,0,5};
+    assert(nv_structural_cadence(&q,&r,1814000)&&q.state.count==1);
+    ack(8,false,1815000);
+    assert(q.state.structural[NV_STRUCT_CADENCE].accepted);
+    // Independent positive SQM egress and script after the earlier
+    // legitimately absent fields; never turn missing into zero.
+    meta.queues[0].egress_kbps=25000;
+    strcpy(meta.queues[0].script,"piece_of_cake.qos");
+    assert(nv_structural_metadata(&q,&meta,3,1816000)&&q.state.count==1);
+    ack(9,false,1817000);
     nv_spool_close(&q);
     assert(!unlinkat(fd,"spool-state",0)&&!unlinkat(fd,"spool.lock",0)&&!close(fd)&&!rmdir(path));
     fprintf(stderr,"PASS structural witness restart, ACK/reject, heartbeat, policy revision, bounded dependency graph and exact event loss\n");

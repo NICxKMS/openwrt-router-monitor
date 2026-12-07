@@ -10,7 +10,7 @@ vi.mock('../lib/client',()=>{
 });
 afterEach(cleanup);
 const at='2026-12-04T00:00:00Z';
-function fixture(){return overviewSchema.parse({device_id:'10000000-0000-4000-8000-000000000001',observed_at:at,heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:'1',registered_at:at,last_active_receipt_at:at,summary:{connectivity:{revision:'1',producer_key:'1',source_ms:1000,effective_at:at,status:1,clock_quality:2,selective:{ipv4_reachable:true,ipv4_latency_ms:0},values:null}}},cadence:{revision:1,streams:{connectivity:{sample_ms:30000,publish_ms:60000,points:0}}},maintenance:{status:'delayed',last_run_at:at,gap_started_at:null,gap_detected_at:null}});}
+function fixture(){return overviewSchema.parse({device_id:'10000000-0000-4000-8000-000000000001',observed_at:at,heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:'1',registered_at:at,last_active_receipt_at:at,summary:{connectivity:{revision:'1',producer_key:'1',source_ms:1000,effective_at:at,status:1,clock_quality:2,policy_revision:1,selective:{ipv4_reachable:true,ipv4_latency_ms:0},values:null}}},cadence:{revision:1,streams:{connectivity:{sample_ms:30000,publish_ms:60000,points:0}}},maintenance:{status:'delayed',last_run_at:at,gap_started_at:null,gap_detected_at:null}});}
 it('preserves independent compact health states, direct destinations, and detailed evidence',()=>{
  const go=vi.fn(),o=fixture();
  const {rerender}=render(<EvidenceStatus overview={o} current go={go} compact/>);
@@ -42,7 +42,7 @@ it('describes a missing live snapshot without asserting that the router is unreg
 it('keeps incident load deliberate, restores a stable focus target, and opens the exact reported row',async()=>{
  mock.read.mockReset();
  const incident='11111111-1111-4111-8111-111111111111';
- mock.read.mockResolvedValue({data:[{id:incident,metric:'billing_quota',opened_at:at,resolved_at:null}],error:null});
+ mock.read.mockResolvedValue({data:[{device_id:'10000000-0000-4000-8000-000000000001',id:incident,metric:'billing_quota',opened_at:at,resolved_at:null}],error:null});
  const o=fixture(),onLoadIncidents=vi.fn(),onInspectIncident=vi.fn();
  const props={id:o.device_id,overview:o,current:true,manual:0,go:vi.fn(),onLoadIncidents,onInspectIncident};
  const {rerender}=render(<V2ProductHome {...props} incidentsLoaded={false}/>);
@@ -91,7 +91,8 @@ it('does not round unequal small managed-memory values to the same apparent amou
 it('makes a known disabled internet probe explicit without suggesting the router stopped reporting',()=>{
  const o=fixture();
  o.cadence={revision:2,streams:{cpu:{sample_ms:10000,publish_ms:60000,points:6}}};
- o.live!.summary.connectivity.policy_revision=1;
+ // An exact current-revision native cadence can prove this stream disabled.
+ o.live!.summary.connectivity.policy_revision=2;
  const valid=overviewSchema.parse(o);
  const {rerender}=render(<EvidenceStatus overview={valid} current go={vi.fn()} compact/>);
  const health=within(screen.getByRole('region',{name:'Connection and reporting health'}));
@@ -104,6 +105,19 @@ it('makes a known disabled internet probe explicit without suggesting the router
  expect(details.textContent).toMatch(/IPv4 probe reached target/);
  expect(details.textContent).toMatch(/0 ms/);
  expect(details.textContent).toMatch(/Current reachability unconfirmed/);
+ // A newer or older observed policy revision contradicts this cadence:
+ // neither current disablement nor current probe success is established.
+ o.live!.summary.connectivity.policy_revision=1;
+ rerender(<EvidenceStatus overview={o} current go={vi.fn()} compact/>);
+ expect(probe.textContent).not.toMatch(/disabled/i);
+ expect(probe.querySelector('strong')?.getAttribute('data-tone')).toBe('neutral');
+ expect(details.textContent).toMatch(/different policy revision/);
+ o.live!.summary.connectivity.policy_revision=null;
+ rerender(<EvidenceStatus overview={o} current go={vi.fn()} compact/>);
+ expect(probe.textContent).not.toMatch(/disabled/i);
+ expect(details.textContent).toMatch(/policy revision not reported/);
+ expect(details.textContent).toMatch(/freshness threshold unknown/);
+ o.live!.summary.connectivity.policy_revision=2;
  rerender(<EvidenceStatus overview={o} current={false} go={vi.fn()} compact/>);
  expect(probe.textContent).toMatch(/Last reported policy.*disabled/i);
  rerender(<EvidenceStatus overview={o} current go={vi.fn()}/>);
@@ -114,4 +128,26 @@ it('makes a known disabled internet probe explicit without suggesting the router
  delete o.live!.summary.connectivity;
  rerender(<EvidenceStatus overview={overviewSchema.parse(o)} current go={vi.fn()} compact/>);
  expect(screen.getByRole('button',{name:/Internet probe/}).textContent).toMatch(/disabled/i);
+});
+
+
+it('does not badge an estimated source clock as a confirmed current CPU observation',()=>{
+ const o=fixture(),go=vi.fn();
+ o.cadence!.streams.cpu={sample_ms:10000,publish_ms:60000,points:0};
+ o.live!.summary.cpu={revision:'2',producer_key:'1',source_ms:60000,policy_revision:1,
+  effective_at:at,clock_quality:1,status:1,values:{cpu_pct:32.5}};
+ const {rerender}=render(<VitalSummary overview={o} current go={go}/>);
+ const row=screen.getByRole('button',{name:'View CPU history'}).closest('.product-vital')!;
+ const badge=row.querySelector('.product-vital-provenance')!;
+ expect(row.textContent).toContain('32.5'); // value was reported, timing was not certain
+ expect(badge.getAttribute('data-current')).toBeNull();
+ expect(badge.textContent).toMatch(/estimated observation time/i);
+ o.live!.summary.cpu.clock_quality=2;
+ rerender(<VitalSummary overview={o} current go={go}/>);
+ expect(badge.getAttribute('data-current')).not.toBeNull();
+ expect(badge.textContent).toMatch(/Reported 0s before snapshot/);
+ o.live!.summary.cpu.clock_quality=0;
+ rerender(<VitalSummary overview={o} current go={go}/>);
+ expect(badge.getAttribute('data-current')).toBeNull();
+ expect(badge.textContent).toMatch(/clock uncertain/i);
 });

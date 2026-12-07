@@ -1,4 +1,5 @@
 import {useDisplayTime} from '../lib/v2-timezone';
+import {validOffsetInstant} from '../lib/v2-date-guard';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {ownerApi} from '../lib/client';
 import {useV2Query} from '../lib/query';
@@ -10,13 +11,23 @@ interface Status {
   suppressed_count:string; observed_at:string; retained_limit:256;
   retained:number; pending:number; leased:number; provider_accepted:number; failed_or_unconfirmed:number;
 }
+// SQL-issued owner instants must be real offset-bearing civil dates. The
+// shared validator guards all UI readbacks; this panel also rejects implausible
+// browser-future observations without claiming current server freshness.
 function parseStatus(value:unknown,id:string):Status {
   const v=value as Partial<Status>|null;
-  if(!v||typeof v!=='object'||v.device_id!==id||v.retained_limit!==256||
+  if(!v||typeof v!=='object'||Array.isArray(v)||
+    Object.keys(v).length!==12||Object.keys(v).some(k=>![
+      'device_id','enabled','revoked','delivery_available','suppressed_count','observed_at',
+      'retained_limit','retained','pending','leased','provider_accepted','failed_or_unconfirmed'
+    ].includes(k))||v.device_id!==id||v.retained_limit!==256||
     typeof v.enabled!=='boolean'||typeof v.revoked!=='boolean'||typeof v.delivery_available!=='boolean'||
+    // The Worker derives transport availability as !revoked && matching
+    // owner transport. Revoked access can never report available delivery.
+    (v.revoked&&v.delivery_available)||
     typeof v.suppressed_count!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(v.suppressed_count)||
     BigInt(v.suppressed_count)>9223372036854775807n||
-    typeof v.observed_at!=='string'||!Number.isFinite(Date.parse(v.observed_at))||
+    (!validOffsetInstant(v.observed_at)||Date.parse(v.observed_at)>Date.now()+24*60*60*1000)||
     ![v.retained,v.pending,v.leased,v.provider_accepted,v.failed_or_unconfirmed].every(n=>typeof n==='number'&&Number.isInteger(n)&&n>=0&&n<=256)||
     v.retained!==v.pending!+v.leased!+v.provider_accepted!+v.failed_or_unconfirmed!)
     throw new Error('Notification status was not confirmed.');

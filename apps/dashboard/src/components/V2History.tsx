@@ -307,6 +307,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   </div>
   {!events&&tier!=='raw'&&richMetrics[stream]&&<p className="small muted analytics-selected-measure">Selected measure: {richMetrics[stream][chartMetric==='secondary'?'secondary':'primary'].label} ({richMetrics[stream][chartMetric==='secondary'?'secondary':'primary'].unit})</p>}
   {!events&&richMetrics[stream]&&<p className="small muted">{richMetrics[stream].description} Raw details remain available on demand. Summaries begin when aggregation was enabled. Counts describe accepted observations, not scheduled slots.</p>}
+  {!events&&tier==='raw'&&!!richMetrics[stream]&&<p className="small muted" role="note">Full-resolution {metricLabels[stream].toLowerCase()} history retains observation status and inspectable source detail, but does not return chart-ready scalar values. Open an observation to inspect reported measurements, or choose Hourly or a coarser resolution for derived charts when measurements are retained. No raw chart does not establish zero or unavailable source measurements.</p>}
   {!events&&!chartStreams.has(stream)&&<p className="small muted">This collector retains full observations only; older summaries are not yet available for this family.</p>}
   <div className="analytics-history-context"><label>History period <select aria-label="History period" value={rangeMode} onChange={e=>chooseRange(e.target.value)}>
    <option value="window">Browse aligned time windows</option><option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="72">Last 3 days</option>
@@ -345,7 +346,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
    }catch(e){setExportError(actionError(e));}}}>Export page {format.toUpperCase()}</Button>)}</div>
    <p className="small muted">Exports contain this page, UTC timestamps and reported quality, not the whole retained database. CSV cells carry JSON values to preserve exact counters and distinguish missing fields.</p>
    {exportError&&<p role="alert">{exportError}</p>}
-   {result?.has_more&&result.cursor&&<Button onClick={()=>{setOpened(null);setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch,generation:result.generation});}}>Next records</Button>}
+   {result?.has_more&&result.cursor&&<Button disabled={!query.isCurrent||query.loading||query.refreshing||!!query.error||!!query.refreshError} onClick={()=>{setOpened(null);setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch,generation:result.generation});}}>Next records</Button>}
    {page&&<Button onClick={reset}>First records</Button>}
   </>}</QueryState>}</>}
  </Card>;

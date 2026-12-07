@@ -6,7 +6,9 @@ import {exportSections} from '../lib/v2-device-export';
 const mocks=vi.hoisted(()=>({rpc:vi.fn(),read:vi.fn()}));
 vi.mock('../lib/client',()=>({db:{schema:()=>({rpc:(name:string,args:unknown)=>{mocks.rpc(name,args);return {abortSignal:(signal:AbortSignal)=>mocks.read(args,signal)};}})}}));
 const id='00000000-0000-4000-8000-000000000001',snapshot={active_producer:'9007199254740993',state_revision:'7',revision:'9007199254740994',retention_epoch:'2'};
-const response=(a:Record<string,unknown>,extra:Record<string,unknown>={})=>({error:null,data:{device_id:id,section:a.p_section,snapshot,reset_required:false,observed_at:'2026-12-01T00:00:00Z',rows:[{rx_bytes:'18446744073709551615'}],has_more:false,next:null,...extra}});
+const response=(a:Record<string,unknown>,extra:Record<string,unknown>={})=>({error:null,data:{device_id:id,section:a.p_section,snapshot,reset_required:false,observed_at:'2026-12-01T00:00:00Z',rows:[{rx_bytes:'18446744073709551615'}],has_more:false,next:null,numeric_encoding:'top-level SQL numbers are decimal strings; nested wire JSON preserves its original encoding',consistency:'telemetry revision guarded; mutable control rows observed per page; not a database backup',...extra}});
+// Actual monitor_v2.device_export_page on snapshot drift returns only FOUR fields.
+const resetResponse=(a:Record<string,unknown>)=>({error:null,data:{device_id:id,section:a.p_section,snapshot,reset_required:true}});
 const btn=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
 const blob=vi.fn(),click=vi.fn(),revoke=vi.fn();
 function setup(){const onLock=vi.fn();const view=render(<V2DeviceExport id={id} disabled={false} onLock={onLock}/>);return {onLock,...view};}
@@ -60,7 +62,7 @@ describe('retained export UI',()=>{
  it('aborts an incomplete streamed file on snapshot reset',async()=>{
   const writable={write:vi.fn().mockResolvedValue(undefined),close:vi.fn(),abort:vi.fn().mockResolvedValue(undefined)};
   (window as any).showSaveFilePicker=vi.fn().mockResolvedValue({createWritable:vi.fn().mockResolvedValue(writable)});
-  mocks.read.mockImplementation(async a=>response(a,{reset_required:true}));
+  mocks.read.mockImplementation(async a=>resetResponse(a));
   const {onLock}=setup();fireEvent.click(btn('Stream retained data to file'));
   await screen.findByText(/Telemetry changed during export/);
   expect(writable.abort).toHaveBeenCalledTimes(1);expect(writable.close).not.toHaveBeenCalled();
@@ -88,4 +90,22 @@ it('keeps incomplete local continuation when the restart review is declined',asy
  expect(btn('Download first export part').disabled).toBe(false);
  expect(mocks.rpc).toHaveBeenCalledTimes(reads);
  expect(click).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+ ['missing owner-verified numeric encoding',{numeric_encoding:undefined}],
+ ['incorrect consistency claim',{consistency:'a transactional restore backup'}],
+ ['unexpected extra export source field',{unreviewed_private_field:'untrusted'}],
+])('rejects HTTP200 export part with %s without downloading or confirming a save',async(_name,untrusted)=>{
+ vi.stubGlobal('URL',class extends URL{static createObjectURL=blob.mockReturnValue('blob:fixture');static revokeObjectURL=revoke;});
+ vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(click);
+ mocks.read.mockImplementation(async args=>response(args,untrusted));
+ const {onLock}=setup();
+ fireEvent.click(btn('Download first export part'));
+ await screen.findByText('Unexpected device export response.');
+ expect(mocks.rpc).toHaveBeenCalledTimes(1);
+ expect(blob).not.toHaveBeenCalled();
+ expect(click).not.toHaveBeenCalled();
+ expect(onLock.mock.calls).toEqual([[true],[false]]);
+ expect(screen.queryByText(/verify that your browser saved it/)).toBeNull();
 });

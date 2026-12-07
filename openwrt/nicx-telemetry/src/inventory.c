@@ -10,7 +10,7 @@
 #include <unistd.h>
 #include <zlib.h>
 
-static const char *const flags[NV_KERNEL_FLAGS]={"PROC_PAGE_MONITOR","PSI","MEMCG","SLUB_DEBUG","CPU_FREQ_STAT","TASKSTATS","TASK_DELAY_ACCT","SCHEDSTATS","MEM_ALLOC_PROFILING","IRQ_TIME_ACCOUNTING"};
+static const char *const flags[NV_KERNEL_FLAGS]={"PROC_PAGE_MONITOR","PSI","MEMCG","SLUB_DEBUG","CPU_FREQ_STAT","TASKSTATS","TASK_DELAY_ACCT","SCHEDSTATS","MEM_ALLOC_PROFILING","IRQ_TIME_ACCOUNTING","NET_FLOW_LIMIT"};
 /* These callers use compile-time paths, not UCI/remote input. The
  * intermediate proc/self link is intentional; final symlinks and special
  * files are refused. All reads have an explicit byte bound. */
@@ -102,7 +102,7 @@ static void flag_line(char *line,char result[NV_KERNEL_FLAGS],bool seen[NV_KERNE
         seen[i]=true;result[i]=duplicate[i]?0:value;
     }
 }
-/* Decompress the fixed kernel file at startup only. Retain just ten flags,
+/* Decompress the fixed kernel file at startup only. Retain just eleven flags,
  * reject partial/corrupt streams and bound decompressed bytes and lines. */
 static void kernel_flags(int root,char out[NV_KERNEL_FLAGS]){
     int fd=file(root,"proc/config.gz");if(fd<0)return;

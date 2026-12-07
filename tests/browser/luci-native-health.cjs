@@ -30,9 +30,19 @@ async function run(){
    String.prototype.format=function(...args){return this.replace(/%s/g,()=>String(args.shift()));};
    function E(tag,attrs={},children=[]){const el=document.createElement(tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));for(const child of Array.isArray(children)?children:[children])if(child!=null)el.append(child instanceof Node?child:document.createTextNode(String(child)));return el;}
    const make=new Function('rpc','ui','E','_',prefix+';return makeStatusPanel;')({declare:()=>()=>{}},{},E,s=>s);
-   window.statusFixture=fixture;window.panel=make(fixture,{enabled:'1'});document.querySelector('main').append(window.panel.node);
+   window.statusFixture=fixture;window.panel=make(fixture,{enabled:'1'});document.querySelector('main').append(window.panel.node);window.initiallyMissingPanel=make(null,{enabled:'1'});window.initiallyMissingPanel.node.id='initially-missing-status';
   },{prefix,fixture});
   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
+  // Native per-item rejected receipts do not become stored observations when
+  // the same agent has an HTTP 200 + recent acknowledgment. The total alone
+  // does not establish a current outage or justify a false red status.
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,server_rejected_count:6868}));
+  await page.getByText(/6,868 cumulative server-rejected observations/).waitFor();
+  await page.getByText(/does not establish whether rejection is continuing/).waitFor();
+  await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,server_rejected_count:0}));
+  await page.getByText('The monitoring server acknowledged a recent upload.').waitFor();
+  await page.evaluate(()=>window.panel.update(window.statusFixture));
   await page.getByText(/spool allocation limit used; pending count not inferred/).waitFor();
   const pending=page.locator('.nicx-status-cell').filter({hasText:'Pending records at capture'});
   const oldest=page.locator('.nicx-status-cell').filter({hasText:'Oldest pending record at capture'});
@@ -59,6 +69,7 @@ async function run(){
   await page.getByText('Runtime counters and agent resources',{exact:true}).click();
   const cell=label=>page.locator('.nicx-status-cell').filter({has:page.getByText(label,{exact:true})}).locator('dd');
   assert.equal(await cell('Agent parent RSS / peak').innerText(),'0 KiB / Not reported by agent');
+  assert.equal(await cell('Server-rejected observations (cumulative)').innerText(),'Not reported by agent');
   assert.equal(await cell('Agent parent CPU share').innerText(),'Less than 0.01%');
   assert.equal(await cell('Service CPU share').innerText(),'0.00%');
   assert.equal(await cell('Charged service RAM').innerText(),'Unavailable as a total: partial coverage');
@@ -134,7 +145,7 @@ async function run(){
   await page.getByRole('heading',{name:'Agent status is stale'}).waitFor();
   await page.getByText(/Retained or stale status; not live/).waitFor();
   await page.evaluate(()=>window.panel.unavailable());
-  await page.getByText('Local status unavailable. Last successful readings are retained; they are not live.',{exact:true}).waitFor();
+  await page.getByText('Local status unavailable. Last successful readings are retained; they are not live. Relative attempt ages refer to the last successful read; current ages are unknown.',{exact:true}).waitFor();
   await page.evaluate(()=>window.panel.update({...window.statusFixture,protocol_version:1,native:false,last_success_uptime_s:980,successful_uploads:1}));
   assert.equal(await summary.isVisible(),false);
   await page.getByRole('heading',{name:'Native V2 status unavailable'}).waitFor();
@@ -168,6 +179,31 @@ async function run(){
    assert.match(await table.getByRole('row',{name:/^traffic /}).innerText(),/Collection disabled/);
    if(process.env.NICX_SCREENSHOTS)await page.screenshot({path:path.join(process.env.NICX_SCREENSHOTS,'luci-rpc-'+name+'.png'),fullPage:true});
   }
+  await page.evaluate(()=>{
+   const empty=window.initiallyMissingPanel;
+   document.querySelector('main').append(empty.node);
+   empty.unavailable();
+  });
+  const firstRead=page.locator('#initially-missing-status');
+  await firstRead.getByText('No native measurements are available from the current status. Saved settings may still be shown.',{exact:true}).waitFor();
+  assert.equal(await firstRead.getByText('Last successful readings are retained below. They are not live.',{exact:true}).count(),0);
+  const emptyAck=firstRead.locator('.nicx-status-cell').filter({hasText:'Last acknowledged upload'}).locator('dd');
+  assert.equal(await emptyAck.innerText(),'No usable native measurement reading');
+  if(process.env.NICX_SCREENSHOTS)await page.screenshot({path:path.join(process.env.NICX_SCREENSHOTS,'luci-initial-status-unavailable-'+name+'.png'),fullPage:true});
+  await page.evaluate(()=>{
+   window.initiallyMissingPanel.update(window.statusFixture);
+   window.initiallyMissingPanel.unavailable();
+  });
+  await firstRead.getByText('Last successful readings are retained below. They are not live.',{exact:true}).waitFor();
+  assert.match(await emptyAck.innerText(),/at last successful read; current age unknown/);
+  await page.evaluate(()=>{
+   window.initiallyMissingPanel.update({running:true,protocol_version:1,native:false});
+   window.initiallyMissingPanel.unavailable();
+  });
+  await firstRead.getByText('No native measurements are available from the current status. Saved settings may still be shown.',{exact:true}).waitFor();
+  assert.equal(await emptyAck.innerText(),'No usable native measurement reading');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await page.evaluate(()=>window.initiallyMissingPanel.node.remove());
   assert.deepEqual(errors,[]);
   console.log(name+': bounded native queue metadata and policy/timing, unknown/future attempts, pressure, credential, stale, offline, keyboard, axe and legacy status rejected PASS');
   await context.close();

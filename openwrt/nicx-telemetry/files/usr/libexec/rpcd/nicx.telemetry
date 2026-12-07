@@ -358,9 +358,9 @@ case "$1" in
         case "$2" in
             status)
                 read_channel_status
-                if [ "$channel_state" = configured ] && [ -r "$STATE/status.json" ] && agent_owner_alive "$STATE";then
+                if [ "$channel_state" = configured ] && agent_owner_alive "$STATE";then
                     # One small cached status read; do not start collectors or contact the cloud.
-                    if jshn -R "$STATE/status.json" >/dev/null 2>&1 && json_load_file "$STATE/status.json";then
+                    if [ -r "$STATE/status.json" ] && jshn -R "$STATE/status.json" >/dev/null 2>&1 && json_load_file "$STATE/status.json";then
                         read -r status_now status_rest < /proc/uptime
                         json_add_string router_uptime_s "$status_now"
                         add_channel_status

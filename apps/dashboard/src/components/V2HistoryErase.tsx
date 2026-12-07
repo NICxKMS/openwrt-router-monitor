@@ -1,4 +1,5 @@
 import {useDisplayTime} from '../lib/v2-timezone';
+import {validOffsetInstant} from '../lib/v2-date-guard';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {ownerApi} from '../lib/client';
 import {useAction} from './Actions';
@@ -7,9 +8,9 @@ import {Button,Input} from './ui/primitives';
 type Intent={device_id:string;scope:'history';challenge:string;revision:string;expires_at:string};
 const positive=(v:unknown):v is string=>typeof v==='string'&&/^[1-9][0-9]{0,18}$/.test(v)&&BigInt(v)<=9223372036854775807n;
 function validIntent(v:unknown,id:string):v is Intent{
- if(!v||typeof v!=='object')return false;
+ if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).length!==5)return false;
  const i=v as Intent;
- return i.device_id===id&&i.scope==='history'&&typeof i.challenge==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(i.challenge)&&positive(i.revision)&&typeof i.expires_at==='string'&&Number.isFinite(Date.parse(i.expires_at));
+ return i.device_id===id&&i.scope==='history'&&typeof i.challenge==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(i.challenge)&&positive(i.revision)&&validOffsetInstant(i.expires_at);
 }
 export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:string;name:string;disabled:boolean;onLock:(v:boolean)=>void;onRefresh:()=>void}){
  const when=useDisplayTime();
@@ -36,7 +37,7 @@ export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:s
   const outcome=await action.run({pending:'Confirming history deletion…',success:'History deletion confirmed.'},async({signal})=>{
    setError('');
    const v=await ownerApi('/api/v2/devices/'+id+'/erase-history',{scope:'history',challenge:intent.challenge,expected_revision:intent.revision,confirmation},'POST',signal);
-   if(v.ok!==true||v.device_id!==id||v.scope!=='history'||!positive(v.retention_epoch))throw new Error('History deletion was not confirmed.');
+   if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).length!==4||v.ok!==true||v.device_id!==id||v.scope!=='history'||!positive(v.retention_epoch))throw new Error('History deletion was not confirmed.');
    return v;
   });
   if(!outcome)return;

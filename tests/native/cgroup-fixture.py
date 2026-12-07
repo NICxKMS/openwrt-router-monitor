@@ -27,13 +27,16 @@ with tempfile.TemporaryDirectory(prefix="nicx-cgroup-") as d:
         if name=="nicx-telemetry":
             second=p/"instance2";second.mkdir();(second/"memory.current").write_text("123456\n")
     rows=[json.loads(s) for s in subprocess.check_output([*sys.argv[1:],str(proc),str(cg)],text=True,timeout=10).splitlines()]
-    a,b,c=[r["detail"]["service_resources"] for r in rows]
+    a,b,c,partial=[r["detail"]["service_resources"] for r in rows]
     assert a["rows"][0]["window_s"]==1
     assert a["rows"][0]["cpu_pct"]==25 and a["rows"][0]["core_equivalent_pct"]==50
     assert a["rows"][0]["swap_bytes"]==0 and a["rows"][0]["oom_kill"]==0
     assert b["rows"][0]["cpu_pct"] is None and b["rows"][1]["cpu_pct"]==25
     assert c["reported_services"]==0 and c["omitted_or_unverified"]==3
     assert rows[2]["detail"]["service_resources_omitted"]=="combined_byte_budget"
+    assert partial["online_cores"]==0 and partial["reported_services"]>0
+    assert all(r["cpu_pct"] is None and r["core_equivalent_pct"] is None and r["window_s"] is None for r in partial["rows"])
+    assert any(r["memory_bytes"]==123456 for r in partial["rows"])
     assert all("instance1" not in json.dumps(r) for r in rows)
     for r in rows:print(json.dumps(r,separators=(",",":")))
 print("PASS procd cgroup membership/duplicate leaf/partial memory/CPU interval/identity reset/budget",file=sys.stderr)

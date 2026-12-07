@@ -165,7 +165,7 @@ bool nv_structural_metadata(struct nv_spool *q,const struct nv_metadata *m,uint6
 
 bool nv_structural_inventory(struct nv_spool *q,const struct nv_inventory *i,const struct nv_capabilities *c,uint64_t rev,uint64_t now){
     if(!q||!i||!c)return false;
-    static const char *const names[]={"PROC_PAGE_MONITOR","PSI","MEMCG","SLUB_DEBUG","CPU_FREQ_STAT","TASKSTATS","TASK_DELAY_ACCT","SCHEDSTATS","MEM_ALLOC_PROFILING","IRQ_TIME_ACCOUNTING"};
+    static const char *const names[]={"PROC_PAGE_MONITOR","PSI","MEMCG","SLUB_DEBUG","CPU_FREQ_STAT","TASKSTATS","TASK_DELAY_ACCT","SCHEDSTATS","MEM_ALLOC_PROFILING","IRQ_TIME_ACCOUNTING","NET_FLOW_LIMIT"};
     static const char *const states[]={"unknown","active","inactive","interface_exposed","interface_unavailable","permission_unavailable","not_compiled","temporarily_unavailable"};
     static const char *const caps[]={"pss","psi","slab","allocation_profiling","task_delay","scheduler_stats","service_memory"};
     static const unsigned index[]={0,1,3,8,6,7,2};

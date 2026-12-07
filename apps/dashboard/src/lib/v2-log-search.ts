@@ -1,3 +1,4 @@
+import {validOffsetInstant} from './v2-date-guard';
 // Search retained, already-redacted events using the existing frozen
 // snapshot RPC. No search index, unbounded fetch, or new server storage.
 export type LogFilter={text:string;service:string;severity:string};
@@ -9,7 +10,7 @@ export type LogSearchResult={reset:boolean;rows:LogRow[];scanned:number;totalSca
 export const LOG_SCAN_PAGE=100,LOG_SCAN_MAX_PAGES=5;
 const decimal=(v:unknown):v is string=>typeof v==='string'&&/^(0|[1-9]\d{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
 function validCursor(c:LogCursor|null|undefined):c is LogCursor{
- return !!c&&Number.isFinite(Date.parse(c.at))&&decimal(c.producer)&&c.producer!=='0'&&Number.isSafeInteger(c.seq)&&c.seq>=0;
+ return !!c&&validOffsetInstant(c.at)&&decimal(c.producer)&&c.producer!=='0'&&Number.isSafeInteger(c.seq)&&c.seq>=0;
 }
 function cmp(a:LogCursor,b:LogCursor){
  // PostgreSQL timestamps can retain microseconds beyond Date.parse's ms.

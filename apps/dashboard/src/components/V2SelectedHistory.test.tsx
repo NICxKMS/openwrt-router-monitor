@@ -201,3 +201,54 @@ it('keeps missing selected measurements unitless and measured zero explicit',()=
  expect(screen.getByText('Tin delay average / peak: 0 ms / Not reported')).toBeTruthy();
  expect(rpc).not.toHaveBeenCalled();
 });
+
+it('distinguishes unavailable observation from ambiguous selection and omits units on absent measurements',()=>{
+ const {rerender}=render(<SelectedHistoryRecords page={selectedHistorySchema.parse({...response,rows:[{...row,status:3,detail_source_uptime_s:null,selected:[null,null]}]}) as Exclude<ReturnType<typeof selectedHistorySchema.parse>,{reset_required:true}>}/>);
+ expect(screen.getAllByText('Not reported — observation unavailable')).toHaveLength(2);
+ rerender(<SelectedHistoryRecords page={selectedHistorySchema.parse({...response,rows:[{...row,selected:[null,{...zero,cpu_pct:null,core_equivalent_pct:null,window_s:null}]}]}) as Exclude<ReturnType<typeof selectedHistorySchema.parse>,{reset_required:true}>}/>);
+ expect(screen.getByText('Not reported or ambiguous; reason unknown')).toBeTruthy();
+ expect(screen.getByText('CPU share: Not reported')).toBeTruthy();
+ expect(screen.getByText('Core-equivalent: Not reported · window Not reported')).toBeTruthy();
+ expect(screen.getByText('Charged memory: 0 B')).toBeTruthy();
+});
+
+const exactSelectedWitness=process.env.NICX_SELECTED_HISTORY_WITNESS;
+if(exactSelectedWitness)it('replays all eight exact native Worker SQL selected-history pages through the owner read and chart/table path',async()=>{
+ const witness=JSON.parse(readFileSync(exactSelectedWitness,'utf8'));
+ for(const item of witness.independent){
+  const data=selectedHistorySchema.parse(item.derived.page);
+  if(data.reset_required)throw Error('unexpected reset');
+  const sel:HistorySelection=data.stream==='sqm'?{stream:data.stream,selectors:data.selectors}:{stream:data.stream,selectors:data.selectors};
+  vi.mocked(Date.now).mockReturnValue(Date.parse(data.to)+60000);
+  rpc.mockClear();rpc.mockReturnValue(reply(item.derived.page));
+  const view=render(<V2SelectedHistory device={item.overview.device_id} selection={sel} onBack={()=>{}}/>);
+  fireEvent.change(screen.getByLabelText('From (UTC)'),{target:{value:new Date(data.from).toISOString().slice(0,16)}});
+  fireEvent.change(screen.getByLabelText('To (UTC, exclusive)'),{target:{value:new Date(data.to).toISOString().slice(0,16)}});
+  expect(rpc).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
+  const table=await screen.findByRole('table',{name:'Selected retained observations in this page'});
+  expect(rpc).toHaveBeenCalledExactlyOnceWith('selected_detail_history',{p_device:item.overview.device_id,p_stream:sel.stream,p_selectors:sel.selectors,p_from:new Date(data.from).toISOString(),p_to:new Date(data.to).toISOString(),p_limit:120});
+  const cells=within(table).getAllByRole('cell');
+  const row=data.rows[0];
+  expect(row.selected).toEqual(item.derived.expected);
+  row.selected.forEach((v,i)=>{
+   if(v===null)expect(cells[i].textContent).toContain(row.status===3?'observation unavailable':'reason unknown');
+   else if('cpu_pct' in v){
+    expect(cells[i].textContent).toContain('CPU share: '+(v.cpu_pct===null?'Not reported':v.cpu_pct+' %'));
+    expect(cells[i].textContent).toContain('Charged memory: '+(v.memory_bytes===null?'Not reported':v.memory_bytes+' B'));
+   }else{
+    expect(cells[i].textContent).toContain('Cumulative bytes: '+v.bytes+' (exact)');
+    expect(cells[i].textContent).toContain('Applied bandwidth: '+(v.bandwidth_bps===null?'Not reported':v.bandwidth_bps+' bit/s'));
+   }
+  });
+  const metrics=data.stream==='process_memory'?['cpu','memory'] as const:['applied','capacity','average','peak'] as const;
+  for(const metric of metrics){
+   fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:metric}});
+   const expected=metric==='memory'?row.selected.filter(v=>v&&'memory_state' in v&&v.memory_state==='active'&&v.memory_instances===v.verified_instances&&v.memory_bytes!==null).length:row.selected.filter(v=>v&&(metric==='cpu'&&'cpu_pct' in v?v.cpu_pct!==null:metric==='applied'&&'bandwidth_bps' in v?v.bandwidth_bps!==null:metric==='capacity'&&'capacity_estimate_bps' in v?v.capacity_estimate_bps!==null:metric==='average'&&'max_tin_avg_delay_ms' in v?v.max_tin_avg_delay_ms!==null:metric==='peak'&&'max_tin_peak_delay_ms' in v?v.max_tin_peak_delay_ms!==null:false)).length;
+   expect(within(screen.getByRole('region',{name:'Selected comparison plot'})).getByText(expected+(expected===1?' point':' points'),{exact:true})).toBeTruthy();
+  }
+  expect(rpc).toHaveBeenCalledTimes(1);
+  console.log('EXACT_SELECTED_HISTORY '+item.label+' PASS');
+  view.unmount();
+ }
+});

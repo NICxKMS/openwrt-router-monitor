@@ -199,7 +199,16 @@ function healthState(s,config) {
     if(!fresh)return {tone:'unknown',title:_('Agent running · freshness unverified'),detail:_('This agent does not provide a current status timestamp. Test the saved connection to check authentication.'),age:age};
     if(validDeviceId(config.device_id)&&validDeviceId(s.device_id)&&config.device_id!==s.device_id)return {tone:'warn',title:_('Reported device does not match saved ID'),detail:_('The receipt belongs to the reported device, not necessarily the saved connection. Check Connection before relying on upload health.'),age:age};
     if(s.clock_synced===false)return {tone:'warn',title:_('Router clock unverified'),detail:_('Upload timestamps may be unavailable until the router synchronizes its clock.'),age:age};
-    if(age!==null)return {tone:'good',title:_('Recent acknowledged upload'),detail:_('The monitoring server acknowledged a recent upload.'),age:age};
+    if(age!==null){
+        // A valid upload receipt can reject individual observations. A
+        // cumulative rejection count is historical, not proof of an active
+        // rejection condition; never turn it into a current health alarm.
+        var rejected=finite(s.server_rejected_count);
+        var rejectedKnown=rejected!==null&&Number.isSafeInteger(rejected)&&rejected>0;
+        return {tone:'good',title:_('Recent acknowledged upload'),detail:rejectedKnown?
+            _('The monitoring server acknowledged a recent upload, but the agent reports %s cumulative server-rejected observations. Those receipts did not store their rejected items. This total does not establish whether rejection is continuing.').format(rejected.toLocaleString()):
+            _('The monitoring server acknowledged a recent upload.'),age:age};
+    }
     if(finite(s.last_ack_uptime_ms)>0)return {tone:'unknown',title:_('Acknowledgment time unverified'),detail:_('The reported receipt time does not match this status capture. Current delivery is unconfirmed.')};
     if(finite(s.last_ack_uptime_ms)===null)return {tone:'unknown',title:_('Acknowledgment unavailable'),detail:_('The agent did not report an acknowledgment timestamp.')};
     return {tone:'unknown',title:_('Waiting for first acknowledgment'),detail:_('The agent is running; a successful upload has not yet been confirmed.'),age:age};
@@ -296,7 +305,9 @@ function makeNativeHealthPanel(){
         E('div',{'class':'nicx-native-table-scroll','role':'region','aria-label':_('Native collector schedule table'),'tabindex':'0'},[table])]);
     details.hidden=true;
     function set(node,value){if(node.textContent!==value)node.textContent=value;}
+    var retainedMarked=false;
     function update(s){
+        retainedMarked=false;
         details.hidden=!(s&&s.protocol_version===2&&s.native===true);
         if(details.hidden)return;
         var rev=finite(s.policy_revision),now=finite(s.router_uptime_s),stamp=finite(s.status_uptime_s);
@@ -313,12 +324,18 @@ function makeNativeHealthPanel(){
             countKnown?(count===0?_('No pending records'):recordCountText(count)):_('Unknown'),countKnown&&count===0?_('Not applicable'):ageKnown?_('%s ms').format(oldest):_('Unknown')));
         nativeHealthRows(s).forEach(function(row,i){keys.forEach(function(key,j){set(cells[i][j],row[key]);});});
     }
-    return {node:details,update:update,unavailable:function(){if(!details.hidden)set(freshness,_('Local status unavailable. Last successful readings are retained; they are not live.'));}};
+    return {node:details,update:update,unavailable:function(){if(!details.hidden){
+        set(freshness,_('Local status unavailable. Last successful readings are retained; they are not live. Relative attempt ages refer to the last successful read; current ages are unknown.'));
+        if(!retainedMarked){
+            cells.forEach(function(row){set(row[2],_('%s (at last successful read)').format(row[2].textContent));});
+            retainedMarked=true;
+        }
+    }}};
 }
 function makeStatusPanel(initial,config) {
     var title=E('h3',{},''), detail=E('p',{},''), freshness=E('p',{'class':'nicx-muted'},''), serviceState=E('p',{'class':'nicx-muted nicx-service-state'},'');
     var banner=E('div',{'class':'nicx-health'},[serviceState,freshness,E('div',{'class':'nicx-priority-notice','role':'status','aria-live':'polite'},[title,detail])]);
-    var labels={stateBudget:_('Local state allocation / configured limit (subset)'),skipped:_('Skipped slots'),rejected:_('Server-rejected observations'),last:_('Last acknowledged upload'),queue:_('RAM queue'),drops:_('Dropped items / log occurrences'),queueMaintenance:_('Queue maintenance'),scopeDiscard:_('Last scope discard: queue records / pending batch / log files / diagnostic state'),uploads:_('Successful / failed attempts'),memory:_('Agent parent RSS / peak'),cpu:_('Agent parent CPU share'),serviceCpu:_('Service CPU share'),serviceMemory:_('Charged service RAM'),serviceCoverage:_('Service RAM coverage'),serviceAge:_('Service observation age'),clock:_('Router clock'),version:_('Agent version'),protection:_('Adaptive protection'),retry:_('Retry delay setting')};
+    var labels={stateBudget:_('Local state allocation / configured limit (subset)'),skipped:_('Skipped slots'),rejected:_('Server-rejected observations (cumulative)'),last:_('Last acknowledged upload'),queue:_('RAM queue'),drops:_('Dropped items / log occurrences'),queueMaintenance:_('Queue maintenance'),scopeDiscard:_('Last scope discard: queue records / pending batch / log files / diagnostic state'),uploads:_('Successful / failed attempts'),memory:_('Agent parent RSS / peak'),cpu:_('Agent parent CPU share'),serviceCpu:_('Service CPU share'),serviceMemory:_('Charged service RAM'),serviceCoverage:_('Service RAM coverage'),serviceAge:_('Service observation age'),clock:_('Router clock'),version:_('Agent version'),protection:_('Adaptive protection'),retry:_('Retry delay setting')};
     var cells={};
     function grid(keys,modifier){return E('dl',{'class':'nicx-status-grid'+(modifier?' '+modifier:'')},keys.map(function(key){
         cells[key]=E('dd',{},'—');return E('div',{'class':'nicx-status-cell'},[E('dt',{},labels[key]),cells[key]]);
@@ -341,7 +358,10 @@ function makeStatusPanel(initial,config) {
     var bar=E('progress',{'class':'nicx-queue','max':100,'aria-label':_('Allocated spool as share of limit')});
     var barLabel=E('p',{'class':'nicx-muted'},''),nativePanel=makeNativeHealthPanel();
     var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','queueMaintenance','scopeDiscard','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown. Native state allocation reports allocated tmpfs plus reserved status/PID space, not total RAM, heap, stack or process-tree memory.'))]);
+    var retainedMarked=false,hadNativeStatus=false;
     function update(s){
+        retainedMarked=false;
+        hadNativeStatus=!!(s&&s.protocol_version===2&&s.native===true);
         var h=healthState(s,config), now=finite(s&&s.router_uptime_s),stamp=finite(s&&s.status_uptime_s);
         s=stoppedV2Status(s)?{running:false,protocol_version:2,enrolled:s.enrolled}:s&&s.protocol_version===2&&s.native===true?s:{};
         if(!s.running){now=null;stamp=null;}
@@ -387,7 +407,15 @@ function makeStatusPanel(initial,config) {
         }else set(barLabel,_('Spool allocation unavailable: %s').format(unavailable));
     }
     update(initial);
-    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,actions,E('section',{'class':'nicx-evidence'},[E('h3',{'class':'nicx-section-heading'},_('Reported service and delivery evidence')),evidence]),E('div',{'class':'nicx-buffer'},[E('h3',{'class':'nicx-section-heading'},_('Upload and local buffer')),E('div',{'class':'nicx-allocation'},[allocation,bar,barLabel]),primary]),E('h3',{'class':'nicx-section-heading'},_('Collection and runtime')),advanced,cadence,nativePanel.node,E('p',{'class':'nicx-muted'},_('Router CPU, RAM, interfaces, sensors and optional package measurements are not returned by this local status RPC. See the monitoring dashboard for collected observations and their availability. Local collector timing is not proof of a measurement or upload.'))]),actions:actions,update:update,unavailable:function(message){nativePanel.unavailable();banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
+    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,actions,E('section',{'class':'nicx-evidence'},[E('h3',{'class':'nicx-section-heading'},_('Reported service and delivery evidence')),evidence]),E('div',{'class':'nicx-buffer'},[E('h3',{'class':'nicx-section-heading'},_('Upload and local buffer')),E('div',{'class':'nicx-allocation'},[allocation,bar,barLabel]),primary]),E('h3',{'class':'nicx-section-heading'},_('Collection and runtime')),advanced,cadence,nativePanel.node,E('p',{'class':'nicx-muted'},_('Router CPU, RAM, interfaces, sensors and optional package measurements are not returned by this local status RPC. See the monitoring dashboard for collected observations and their availability. Local collector timing is not proof of a measurement or upload.'))]),actions:actions,update:update,unavailable:function(message){nativePanel.unavailable();
+        if(!retainedMarked){
+            ['last','serviceAge'].forEach(function(key){
+                cells[key].textContent=hadNativeStatus?_('%s (at last successful read; current age unknown)').format(cells[key].textContent):_('No usable native measurement reading');
+            });
+            cells.destination.textContent=_('Not currently verified; local status unavailable');
+            retainedMarked=true;
+        }
+        banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=hadNativeStatus?_('Last successful readings are retained below. They are not live.'):_('No native measurements are available from the current status. Saved settings may still be shown.');freshness.textContent=_('Current status unavailable');}};
 }
 
 // Estimate planned work, not actual requests or bytes. Distinct deadlines

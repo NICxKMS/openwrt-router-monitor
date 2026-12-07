@@ -13,21 +13,24 @@ const db2=()=>db!.schema('monitor_v2');
 const key=(v:unknown):v is string=>typeof v==='string'&&/^(0|[1-9]\d{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 async function snapshot(id:string,signal:AbortSignal){
- const r=await db2().from('device_live').select('commit_revision::text,retention_epoch::text').eq('device_id',id).abortSignal(signal).single();
+ const r=await db2().from('device_live').select('device_id,commit_revision::text,retention_epoch::text').eq('device_id',id).abortSignal(signal).single();
  if(r.error)throw new Error(r.error.message);
- const data=r.data as unknown as {commit_revision:string;retention_epoch:string};
- if(!key(data.commit_revision)||!key(data.retention_epoch))throw new Error('Invalid comparison snapshot.');
+ const data=r.data as unknown as {device_id:string;commit_revision:string;retention_epoch:string}|null;
+ if(!data||data.device_id!==id||!key(data.commit_revision)||!key(data.retention_epoch))throw new Error('Invalid comparison snapshot.');
  return data;
 }
 async function bootRows(id:string,boot:string,request:Request,revision:string,signal:AbortSignal){
  if(!uuid(boot))throw new Error('Invalid boot identity.');
- const p=await db2().from('producers').select('id::text').eq('device_id',id).eq('boot_id',boot).order('id').limit(BOOT_PRODUCER_LIMIT+1).abortSignal(signal);
+ const p=await db2().from('producers').select('device_id,boot_id,id::text').eq('device_id',id).eq('boot_id',boot).order('id').limit(BOOT_PRODUCER_LIMIT+1).abortSignal(signal);
  if(p.error)throw new Error(p.error.message);
- const ids=(p.data as unknown as {id:string}[]).map(x=>x.id);
- if(ids.length>BOOT_PRODUCER_LIMIT||ids.some(x=>!key(x)||x==='0'))throw new Error('Boot producer list exceeds the safe comparison limit or has invalid identities.');
+ const sources=p.data as unknown as {device_id:string;boot_id:string;id:string}[]|null;
+ if(!Array.isArray(sources)||sources.length>BOOT_PRODUCER_LIMIT||sources.some(row=>!row||row.device_id!==id||row.boot_id!==boot||!key(row.id)||row.id==='0'))
+  throw new Error('Invalid retained producer identity or too many producer sources.');
+ const ids=sources.map(x=>x.id);
+ if(new Set(ids).size!==ids.length)throw new Error('Duplicate retained producer identities.');
  if(!ids.length)return [];
  const common='producer_key::text,seq,source_ms,interval_start_ms,status';
- const column=request.metric==='cpu'?'cpu_pct':request.metric==='memory'?'mem_available_kb':request.metric==='temperature'?'temp_c':request.metric==='download'?'rx_bytes_delta::text':'tx_bytes_delta::text';
+ const column=request.metric==='cpu'?'cpu_pct':request.metric==='memory'?'mem_available_kb,mem_total_kb':request.metric==='temperature'?'temp_c':request.metric==='download'?'rx_bytes_delta::text':'tx_bytes_delta::text';
  const r=await db2().from('observations').select(common+','+column).in('producer_key',ids).eq('stream_id',bootMetrics[request.metric].stream)
   .lte('receipt_key',revision).gte('source_ms',request.start*1000).lt('source_ms',request.end*1000)
   .order('source_ms').order('producer_key').order('seq').limit(BOOT_ROW_LIMIT+1).abortSignal(signal);
@@ -58,11 +61,11 @@ export default function V2FirmwareCompare({id}:{id:string}){
  const [a,setA]=useState(''),[b,setB]=useState(''),[start,setStart]=useState('300'),[end,setEnd]=useState('3600'),[metric,setMetric]=useState<BootMetric>('cpu');
  const [request,setRequest]=useState<Request|null>(null),[error,setError]=useState(''),[exportStatus,setExportStatus]=useState('');
  const inventory=useV2Query(async signal=>{
-  const r=await db2().from('structural_versions').select('boot_id,version:payload->>version,revision:payload->>revision,kernel:payload->>kernel,agent_version:payload->>agent_version,source_commit:payload->>source_commit')
+  const r=await db2().from('structural_versions').select('device_id,boot_id,version:payload->>version,revision:payload->>revision,kernel:payload->>kernel,agent_version:payload->>agent_version,source_commit:payload->>source_commit')
     .eq('device_id',id).eq('kind','inventory').order('id',{ascending:false}).limit(31).abortSignal(signal);
   if(r.error)return {data:null,error:r.error};
-  const rows=r.data as unknown as Inventory[];
-  if(rows.some(x=>!uuid(x.boot_id)))throw new Error('Invalid retained inventory identity.');
+  const rows=r.data as unknown as (Inventory&{device_id:string})[]|null;
+  if(!Array.isArray(rows)||rows.length>31||rows.some(x=>!x||x.device_id!==id||!uuid(x.boot_id)))throw new Error('Invalid retained inventory identity.');
   return {data:{limited:rows.length>30,boots:[...new Map(rows.slice(0,30).reverse().map(x=>[x.boot_id,x])).values()].reverse()},error:null};
  },[id]);
  const boots=inventory.data?.boots??[];

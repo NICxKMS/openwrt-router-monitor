@@ -47,27 +47,56 @@ bool nv_cpu_parse(const char *text,size_t len,uint64_t source_ms,struct nv_cpu_s
     if(!out||source_ms>NV_SOURCE_TIME_MAX||!input_ok(text,len,PROC_STAT_LIMIT))return false;
     static const char *const keys[]={"ctxt","intr","softirq","procs_running","procs_blocked","processes"};
     struct nv_cpu_snapshot snap={.source_ms=source_ms};
+    bool scheduler_seen[NV_CPU_SCHEDULER]={0};
+    int32_t bad_cores[NV_CPU_MAX];size_t bad_count=0;
     struct span input={text,len};
     while(input.n){
         struct span l=line(&input),key=token(&l);
         if(key.n>=3&&!memcmp(key.p,"cpu",3)){
-            if(snap.count>=NV_CPU_MAX)return false;
             int32_t id=-1;
             if(key.n>3){
                 uint64_t core;
                 if(key.n>9||!nv_decimal_u64(key.p+3,key.n-3,&core)||core>999999)return false;
                 id=(int32_t)core;
             }
-            if(cpu_find(&snap,id))return false;
-            struct nv_cpu_row row={.id=id};
-            for(size_t i=0;i<NV_CPU_MODES;i++)if(!number(token(&l),&row.ticks[i]))return false;
+            struct nv_cpu_row row={.id=id};bool valid=true;
+            for(size_t i=0;i<NV_CPU_MODES;i++)if(!number(token(&l),&row.ticks[i]))valid=false;
+            const struct nv_cpu_row *prior=cpu_find(&snap,id);
+            // The aggregate row is mandatory; neither missing nor ambiguous
+            // total ticks can establish meaningful overall utilization.
+            if(id<0){
+                if(!valid||prior)return false;
+            }else{
+                bool poisoned=false;
+                for(size_t i=0;i<bad_count;i++)if(bad_cores[i]==id)poisoned=true;
+                if(!valid||prior||poisoned){
+                    snap.incomplete=true;
+                    if(!poisoned){
+                        if(bad_count==NV_CPU_MAX)return false;
+                        bad_cores[bad_count++]=id;
+                    }
+                    // A duplicate invalidates even an earlier valid row;
+                    // a later good duplicate must never restore it.
+                    if(prior){
+                        size_t i=(size_t)(prior-snap.rows);
+                        memmove(snap.rows+i,snap.rows+i+1,(snap.count-i-1)*sizeof snap.rows[0]);
+                        snap.count--;
+                    }
+                    continue;
+                }
+            }
+            if(snap.count>=NV_CPU_MAX)return false;
             snap.rows[snap.count++]=row;
             continue;
         }
         for(size_t i=0;i<NV_CPU_SCHEDULER;i++)if(equal(key,keys[i])){
             uint64_t v;
-            if(snap.scheduler_present[i]||!number(token(&l),&v))return false;
-            snap.scheduler[i]=v;snap.scheduler_present[i]=true;break;
+            // Scheduler counters are independent of CPU tick rows. A bad
+            // or repeated counter must not invalidate otherwise valid ticks.
+            if(scheduler_seen[i]||!number(token(&l),&v)){
+                snap.scheduler_present[i]=false;snap.scheduler[i]=0;
+            }else{snap.scheduler[i]=v;snap.scheduler_present[i]=true;}
+            scheduler_seen[i]=true;break;
         }
     }
     if(!cpu_find(&snap,-1))return false;
@@ -107,7 +136,7 @@ bool nv_cpu_measure(const struct nv_cpu_snapshot *previous,const struct nv_cpu_s
     bool comparable=previous&&current->source_ms>previous->source_ms;
     m.interval_valid=comparable;
     if(comparable)m.start_ms=previous->source_ms;
-    bool same=comparable&&previous->count==current->count;
+    bool same=comparable&&previous->count==current->count&&!previous->incomplete&&!current->incomplete;
     for(size_t i=0;i<current->count;i++){
         const struct nv_cpu_row *row=&current->rows[i];
         const struct nv_cpu_row *old=comparable?cpu_find(previous,row->id):NULL;

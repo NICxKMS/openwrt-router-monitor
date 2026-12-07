@@ -340,18 +340,41 @@ static void gauge_diff(struct builder *b,J *o,const char *key,const struct nv_va
     bool have=comparable&&old&&old->present&&v.present&&old->value<=NV_JSON_INT_MAX&&v.value<=NV_JSON_INT_MAX;
     field(b,o,key,have?json_object_new_int64((int64_t)v.value-(int64_t)old->value):NULL,have);
 }
+static bool pressure_psi_visible(const struct nv_pressure *p,unsigned i){
+    if(p->psi[i].total.present)return true;
+    for(unsigned j=0;j<3;j++)if(p->psi[i].avg_present[j])return true;
+    return false;
+}
 static bool pressure_observed(const struct nv_pressure *p,bool small,bool omit_softnet){
     for(unsigned i=0;i<NV_PRESSURE_GAUGES;i++)if(p->gauge[i].present)return true;
-    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(p->psi[i].total.present)return true;
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(pressure_psi_visible(p,i))return true;
     if(!small){
         for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present)return true;
         if(p->zram_count)return true;
     }
     return !omit_softnet&&p->core_count!=0;
 }
+static bool pressure_memory_available(const struct nv_pressure *p){
+    // A healthy softnet source cannot prove memory or PSI availability.
+    // Preserve observed zero gauges (present=true, value=0), and do not
+    // misclassify source values omitted only to fit the wire byte budget.
+    for(unsigned i=0;i<NV_PRESSURE_GAUGES;i++)if(p->gauge[i].present)return true;
+    for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present)return true;
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(pressure_psi_visible(p,i))return true;
+    return p->zram_count!=0;
+}
 static J *pressure_memory(struct builder *b,const struct nv_pressure *p,const struct nv_pressure *old,bool compare,double dt,bool small){
-    J *m=object(b),*vm=array(b),*slab=object(b),*swap=object(b),*psi=array(b),*zram=array(b);
+    J *m=object(b);
     num(b,m,"uptime_s",true,(double)p->source_ms/1000);
+    if(!pressure_memory_available(p)){
+        // The shared missingMemory branch is mutually exclusive with the
+        // populated memory object. Null gauges never masquerade as zeros,
+        // and an unrelated healthy softnet source does not hide the reason.
+        num(b,m,"window_s",false,0);
+        str(b,m,"reason","unavailable_or_timeout");
+        return m;
+    }
+    J *vm=array(b),*slab=object(b),*swap=object(b),*psi=array(b),*zram=array(b);
     num(b,m,"window_s",compare,dt);
     if(small)str(b,m,"detail_omitted","combined_byte_budget");
     if(!small)for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present){
@@ -367,7 +390,10 @@ static J *pressure_memory(struct builder *b,const struct nv_pressure *p,const st
     gauge_diff(b,slab,"reclaimable_delta_kb",old?&old->gauge[1]:NULL,p->gauge[1],compare);
     gauge_diff(b,slab,"unreclaimable_delta_kb",old?&old->gauge[2]:NULL,p->gauge[2],compare);
     nullable_value(b,swap,"total_kb",p->gauge[3]);nullable_value(b,swap,"free_kb",p->gauge[4]);
-    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(p->psi[i].total.present){
+    // PSI avg10/60/300 are independently meaningful source percentages.
+    // Linux and malformed/partial proc rows can have valid averages without
+    // a usable cumulative `total`; preserve them with null total/delta/rate.
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(pressure_psi_visible(p,i)){
         J *r=object(b);str(b,r,"resource",nv_psi_resource[i]);str(b,r,"scope",nv_psi_scope[i]);
         const char *const keys[]={"avg10","avg60","avg300"};
         for(unsigned j=0;j<3;j++)num(b,r,keys[j],p->psi[i].avg_present[j],p->psi[i].avg[j]);
@@ -709,48 +735,16 @@ bool nv_wire_routing(const struct nv_meta *m,const struct nv_routing *r,char *ou
     return result==WIRE_OK||(result==WIRE_SIZE&&routing_detail(m,r,false,out,cap,len)==WIRE_OK);
 }
 
-bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *out,size_t cap,size_t *len){
-    if(!meta_ok(m)||!s||m->source_ms!=(s->completed_ms?s->completed_ms:s->source_ms)||s->source_ms>m->source_ms||s->dns.source_ms>m->source_ms||s->dns.status>NV_AG_AUTH_REQUIRED||s->dns.queries>NV_JSON_INT_MAX||s->dns.blocked>s->dns.queries||
-       (s->dns.status!=NV_AG_OBSERVED&&(s->dns.queries||s->dns.blocked||s->dns.average_valid))||
-       (s->dns.average_valid&&(!s->dns.queries||!isfinite(s->dns.average_ms)||s->dns.average_ms<0||s->dns.average_ms>3600000))||s->firewall>NV_NFT_ABSENT||s->adblock>NV_ADBLOCK_TRANSITION)return false;
-    if(s->dns.protection_present>7||s->dns.query_log>NV_AG_LOG_DISABLED||
-       (s->dns.status!=NV_AG_OBSERVED&&(s->dns.protection_present||s->dns.query_log)))return false;
-    for(unsigned i=0;i<3;i++){
-        if((s->dns.protection_present&(1u<<i))?s->dns.protection[i]>s->dns.queries:s->dns.protection[i]!=0)return false;
-    }
-    const struct nv_ag_sample *sample=&s->dns.sample;
-    if(sample->status>NV_AG_SAMPLE_OBSERVED||(sample->status&&s->dns.query_log!=NV_AG_LOG_ENABLED))return false;
-    uint64_t responses=0;for(unsigned i=0;i<6;i++)responses+=sample->response[i];
-    if(sample->status==NV_AG_SAMPLE_OBSERVED){
-        if(sample->records>NV_AG_SAMPLE_LIMIT||responses!=sample->records||sample->cache_known>sample->records||
-           sample->cache_hits>sample->cache_known||sample->latency_known>sample->records||
-           !isfinite(sample->average_ms)||sample->average_ms<0||sample->average_ms>3600000||
-           (!sample->latency_known&&sample->average_ms!=0))return false;
-    }else if(responses||sample->records||sample->cache_known||sample->cache_hits||sample->latency_known||sample->average_ms!=0)return false;
-    if(s->autorate.status>NV_AUTORATE_OBSERVED)return false;
-    for(unsigned dir=0;dir<2;dir++){
-        const uint32_t *r=s->autorate.rate[dir];
-        if(s->autorate.status==NV_AUTORATE_OBSERVED){
-            if(!r[0]||r[0]>r[1]||r[1]>r[2]||r[2]>1000000000u)return false;
-        }else if(r[0]||r[1]||r[2])return false;
-    }
+static enum wire_result services_one(const struct nv_meta *m,const struct nv_services *s,
+    bool omit_dns,char *out,size_t cap,size_t *len){
     const struct nv_autorate_log *l=&s->autorate_log;
-    if(l->status>NV_AL_OBSERVED||l->age_s>120)return false;
-    for(unsigned d=0;d<2;d++){
-        if(l->status==NV_AL_OBSERVED){
-            if(s->flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_RUNNING||!l->shaper[d]||l->shaper[d]>1000000000u||l->achieved[d]>1000000000u||l->delay_count[d]>1000000u||l->delta_us[d]<-200000000||l->delta_us[d]>200000000)return false;
-        }else if(l->age_s||l->shaper[d]||l->achieved[d]||l->delay_count[d]||l->delta_us[d])return false;
-    }
     const struct nv_autorate_changes *ch=&s->autorate_changes;
-    if(ch->status>NV_AL_OBSERVED||ch->age_s>120)return false;
-    if(ch->status==NV_AL_OBSERVED){
-        if(s->flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_RUNNING||!ch->count||ch->count>NV_AUTORATE_TAIL_LIMIT/7||!ch->last_rate_kbps||ch->last_rate_kbps>1000000000u)return false;
-    }else if(ch->count||ch->age_s||ch->last_rate_kbps)return false;
+    const struct nv_ag_sample *sample=&s->dns.sample;
     static const char *const nft[]={"nft_unavailable","nft_table_present","nft_query_unknown","nft_table_absent"};
     static const char *const adblock[]={"procd_status_unavailable","procd_status_success","procd_status_stopped","procd_status_failed","procd_status_transition"};
-    bool known=(s->dns.source_ms&&s->dns.status==NV_AG_OBSERVED)||s->autorate.status==NV_AUTORATE_OBSERVED;
+    bool known=(!omit_dns&&s->dns.source_ms&&s->dns.status==NV_AG_OBSERVED)||s->autorate.status==NV_AUTORATE_OBSERVED;
     for(unsigned i=0;i<NV_SERVICE_FLAGS;i++){
-        if(s->flag[i]>NV_SERVICE_RUNNING)return false;
+        if(s->flag[i]>NV_SERVICE_RUNNING)return WIRE_ERROR;
         if(s->flag[i]>=NV_SERVICE_STOPPED)known=true;
     }
     struct builder b={.ok=true};
@@ -801,7 +795,7 @@ bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *
         }
         field(&b,d,"cake_autorate_changes",a,true);
     }
-    if(s->dns.source_ms){
+    if(s->dns.source_ms&&!omit_dns){
         static const char *const status[]={"disabled","invalid_configuration","query_failed","invalid_response","observed","authentication_required"};
         const struct nv_adguard *a=&s->dns;J *dns=object(&b);str(&b,dns,"status",status[a->status]);
         if(a->status==NV_AG_OBSERVED){
@@ -834,9 +828,51 @@ bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *
             }
         }
         field(&b,d,"adguard_stats",dns,true);num(&b,d,"adguard_stats_uptime_s",true,(double)a->source_ms/1000);
-    }
+    }else if(s->dns.source_ms)str(&b,d,"adguard_stats_omitted","combined_byte_budget");
     field(&b,o,"detail",d,true);
-    return finish(&b,o,14,out,cap,len)==WIRE_OK;
+    return finish(&b,o,14,out,cap,len);
+}
+
+bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!s||m->source_ms!=(s->completed_ms?s->completed_ms:s->source_ms)||s->source_ms>m->source_ms||s->dns.source_ms>m->source_ms||s->dns.status>NV_AG_AUTH_REQUIRED||s->dns.queries>NV_JSON_INT_MAX||s->dns.blocked>s->dns.queries||
+       (s->dns.status!=NV_AG_OBSERVED&&(s->dns.queries||s->dns.blocked||s->dns.average_valid))||
+       (s->dns.average_valid&&(!s->dns.queries||!isfinite(s->dns.average_ms)||s->dns.average_ms<0||s->dns.average_ms>3600000))||s->firewall>NV_NFT_ABSENT||s->adblock>NV_ADBLOCK_TRANSITION)return false;
+    if(s->dns.protection_present>7||s->dns.query_log>NV_AG_LOG_DISABLED||
+       (s->dns.status!=NV_AG_OBSERVED&&(s->dns.protection_present||s->dns.query_log)))return false;
+    for(unsigned i=0;i<3;i++){
+        if((s->dns.protection_present&(1u<<i))?s->dns.protection[i]>s->dns.queries:s->dns.protection[i]!=0)return false;
+    }
+    const struct nv_ag_sample *sample=&s->dns.sample;
+    if(sample->status>NV_AG_SAMPLE_OBSERVED||(sample->status&&s->dns.query_log!=NV_AG_LOG_ENABLED))return false;
+    uint64_t responses=0;for(unsigned i=0;i<6;i++)responses+=sample->response[i];
+    if(sample->status==NV_AG_SAMPLE_OBSERVED){
+        if(sample->records>NV_AG_SAMPLE_LIMIT||responses!=sample->records||sample->cache_known>sample->records||
+           sample->cache_hits>sample->cache_known||sample->latency_known>sample->records||
+           !isfinite(sample->average_ms)||sample->average_ms<0||sample->average_ms>3600000||
+           (!sample->latency_known&&sample->average_ms!=0))return false;
+    }else if(responses||sample->records||sample->cache_known||sample->cache_hits||sample->latency_known||sample->average_ms!=0)return false;
+    if(s->autorate.status>NV_AUTORATE_OBSERVED)return false;
+    for(unsigned dir=0;dir<2;dir++){
+        const uint32_t *r=s->autorate.rate[dir];
+        if(s->autorate.status==NV_AUTORATE_OBSERVED){
+            if(!r[0]||r[0]>r[1]||r[1]>r[2]||r[2]>1000000000u)return false;
+        }else if(r[0]||r[1]||r[2])return false;
+    }
+    const struct nv_autorate_log *l=&s->autorate_log;
+    if(l->status>NV_AL_OBSERVED||l->age_s>120)return false;
+    for(unsigned d=0;d<2;d++){
+        if(l->status==NV_AL_OBSERVED){
+            if(s->flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_RUNNING||!l->shaper[d]||l->shaper[d]>1000000000u||l->achieved[d]>1000000000u||l->delay_count[d]>1000000u||l->delta_us[d]<-200000000||l->delta_us[d]>200000000)return false;
+        }else if(l->age_s||l->shaper[d]||l->achieved[d]||l->delay_count[d]||l->delta_us[d])return false;
+    }
+    const struct nv_autorate_changes *ch=&s->autorate_changes;
+    if(ch->status>NV_AL_OBSERVED||ch->age_s>120)return false;
+    if(ch->status==NV_AL_OBSERVED){
+        if(s->flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_RUNNING||!ch->count||ch->count>NV_AUTORATE_TAIL_LIMIT/7||!ch->last_rate_kbps||ch->last_rate_kbps>1000000000u)return false;
+    }else if(ch->count||ch->age_s||ch->last_rate_kbps)return false;
+    enum wire_result result=services_one(m,s,false,out,cap,len);
+    return result==WIRE_OK||(result==WIRE_SIZE&&s->dns.source_ms&&
+        services_one(m,s,true,out,cap,len)==WIRE_OK);
 }
 
 bool nv_wire_connectivity(const struct nv_meta *m,const struct nv_connectivity *c,char *out,size_t cap,size_t *len){

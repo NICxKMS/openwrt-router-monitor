@@ -16,6 +16,8 @@ assert.equal(initial.radios[0].clients[0].client_id,id);
 assert.equal(initial.radios[0].clients[0].rx_bytes,'9007199254740999');
 assert.equal(initial.radios[0].clients[0].signal_dbm,-115);
 assert.equal(initial.radios[0].clients[0].rx_phy,'HE/MCS11/NSS2/80MHz/GI1');
+assert.equal(initial.radios[0].clients[0].tx_phy,'HE/MCS11/NSS2/80MHz/GI1');
+assert.equal(initial.radios[0].clients[0].tx_rate_mbps,1201);
 assert.equal(delta.radios[0].clients[0].rx_bytes_delta,'9');
 assert.equal(delta.radios[0].clients[0].tx_bytes_delta,'3');
 assert.equal(delta.radios[0].survey.interval_busy_pct,40);

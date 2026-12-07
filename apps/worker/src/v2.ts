@@ -367,7 +367,9 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
    (metadata.policy_revision==='0')!==(metadata.policy_effective_at===null)||
    (summary.policy_scope!==summary.scope&&summary.quota_gb!=null))
    throw new ApiError(503,'invalid_backend_response');
-  return c.json(result);
+  // Preserve the validated SQL provenance and exact decimal-string counters,
+  // but never forward arbitrary unparsed backend properties to the owner.
+  return c.json(summary);
  });
  app.get('/devices/:id/daily-usage',async c=>{
   const token=bearer(c.req.header('Authorization'));
@@ -399,7 +401,8 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   if(policy.scope!==(body.scope??'combined')||policy.start_day!==body.start_day||
    policy.timezone!==body.timezone||BigInt(policy.revision)<BigInt(body.expected_revision))
    throw new ApiError(503,'invalid_backend_response');
-  return c.json(result);
+  // Return exactly the verified acknowledgment, never the unparsed RPC body.
+  return c.json(policy);
  });
  return app;
 }

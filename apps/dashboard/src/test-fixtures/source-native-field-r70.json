@@ -1,0 +1,1029 @@
+{
+  "agent_health": [
+    {
+      "detail": {
+        "adaptive_active": 1,
+        "coverage": {
+          "streams": {
+            "agent_health": [
+              0,
+              0,
+              0,
+              0,
+              17,
+              0
+            ],
+            "cake_tins": [
+              0,
+              0,
+              9,
+              0,
+              0,
+              0
+            ],
+            "connectivity": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              6
+            ],
+            "conntrack": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              12
+            ],
+            "cpu": [
+              3,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "critical": [
+              0,
+              20,
+              0,
+              0,
+              0,
+              0
+            ],
+            "diagnostics": [
+              0,
+              0,
+              21,
+              0,
+              0,
+              0
+            ],
+            "filesystem": [
+              0,
+              0,
+              0,
+              16,
+              0,
+              0
+            ],
+            "hardware": [
+              0,
+              0,
+              15,
+              0,
+              0,
+              0
+            ],
+            "logs": [
+              19,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "memory": [
+              0,
+              5,
+              0,
+              0,
+              0,
+              0
+            ],
+            "pressure": [
+              0,
+              0,
+              0,
+              4,
+              0,
+              0
+            ],
+            "process_cpu": [
+              0,
+              0,
+              0,
+              10,
+              0,
+              0
+            ],
+            "process_memory": [
+              0,
+              0,
+              0,
+              0,
+              11,
+              0
+            ],
+            "routing": [
+              13,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "services": [
+              0,
+              14,
+              0,
+              0,
+              0,
+              0
+            ],
+            "sqm": [
+              0,
+              8,
+              0,
+              0,
+              0,
+              0
+            ],
+            "structural": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              18
+            ],
+            "temperature": [
+              0,
+              0,
+              0,
+              0,
+              5,
+              0
+            ],
+            "traffic": [
+              0,
+              0,
+              3,
+              0,
+              0,
+              0
+            ],
+            "wifi": [
+              7,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "version": 1
+        },
+        "local_loss_count": 161,
+        "queue_allocated_kb": 0,
+        "queue_oldest_age_ms": null,
+        "queue_record_count": 0,
+        "reader_backlog_discard_uncertain": false,
+        "reader_dropped_occurrences": 7,
+        "reader_epoch": "22222222-2222-4222-8222-222222222222",
+        "server_rejected_count": 33,
+        "session_epoch": "11111111-1111-4111-8111-111111111111",
+        "session_gap_uncertain": true,
+        "skipped_slots": 42,
+        "source_uptime_s": 120577.169,
+        "uncertain_fast_streams": [
+          "cpu"
+        ],
+        "uncertain_slow_streams": [
+          "sqm"
+        ]
+      },
+      "label": "agent-health #1 valid",
+      "replay_equal": true,
+      "source_sha256": "ddce2541f13262324592c3212538dd82cad9ea79b7227c4a98039dbf3a851527"
+    },
+    {
+      "detail": {
+        "adaptive_active": 1,
+        "coverage": {
+          "streams": {},
+          "version": 1
+        },
+        "local_loss_count": 0,
+        "queue_allocated_kb": 0,
+        "queue_oldest_age_ms": null,
+        "queue_record_count": 0,
+        "reader_backlog_discard_uncertain": true,
+        "reader_dropped_occurrences": null,
+        "server_rejected_count": 0,
+        "session_epoch": "11111111-1111-4111-8111-111111111111",
+        "session_gap_uncertain": false,
+        "skipped_slots": 0,
+        "source_uptime_s": 120577.169,
+        "uncertain_fast_streams": [],
+        "uncertain_slow_streams": []
+      },
+      "label": "agent-health #2 valid",
+      "replay_equal": true,
+      "source_sha256": "efbd2133e5e2a76e0adcee797ae190d15ad13a64304bd14a0e6b4ad952200e63"
+    }
+  ],
+  "collector": {
+    "ui03/memory-partial/witness.json#0": {
+      "item": {
+        "detail": {
+          "mem_available_kb": 20,
+          "mem_free_kb": 0,
+          "mem_total_kb": 100,
+          "slab_kb": 8
+        },
+        "status": "valid",
+        "stream": "memory"
+      },
+      "label": "memory source partial native-C source",
+      "replay_equal": true,
+      "source_sha256": "f1c144e2a06f7158cb1de966bbe53f2f0a659030ab352f9856c916bdd6698c87"
+    },
+    "ui03/positive-optional/positive-optional-witness.json#0": {
+      "item": {
+        "detail": {
+          "cpu": {
+            "core_limit": 16,
+            "core_modes": {
+              "cpu0": [
+                12,
+                2,
+                20,
+                40,
+                10,
+                2,
+                4,
+                2,
+                8,
+                0
+              ]
+            },
+            "cores": {
+              "cpu0": 50
+            },
+            "cpu_pct": 50,
+            "modes": {
+              "guest": 8,
+              "guest_nice": 0,
+              "idle": 40,
+              "iowait": 10,
+              "irq": 2,
+              "nice": 2,
+              "softirq": 4,
+              "steal": 2,
+              "system": 20,
+              "user": 12
+            },
+            "observed_cores": 1,
+            "scheduler": {
+              "ctxt": "18446744073709551615",
+              "intr": "9007199254740999",
+              "processes": "7",
+              "procs_blocked": "2",
+              "procs_running": "0",
+              "softirq": "0"
+            },
+            "window_s": 10
+          }
+        },
+        "status": "valid",
+        "stream": "cpu"
+      },
+      "label": "optional #1 valid",
+      "replay_equal": true,
+      "source_sha256": "e603b6dcbca4953f42c90d01630a81bc97542d3eaa33d3668aa7215b957b4512"
+    },
+    "ui03/positive-optional/positive-optional-witness.json#1": {
+      "item": {
+        "detail": {
+          "cached_kb": 6,
+          "mem_available_kb": 20,
+          "mem_free_kb": 0,
+          "mem_total_kb": 100,
+          "slab_kb": 8,
+          "sreclaimable_kb": 4,
+          "sunreclaim_kb": 0
+        },
+        "status": "valid",
+        "stream": "memory"
+      },
+      "label": "optional #2 valid",
+      "replay_equal": true,
+      "source_sha256": "d09c6bf039ab7237b482a49b8e94f1f8ab45bf153b719ee9eb4bbc42545cb221"
+    },
+    "ui03/process-cpu/process-cpu-witness.json#0": {
+      "item": {
+        "detail": {
+          "process_cpu_coverage": {
+            "active": 0,
+            "limited": true,
+            "matched": 0,
+            "reported": 0,
+            "scanned": 12,
+            "status": "baseline_unavailable"
+          },
+          "processes_cpu": [],
+          "processes_uptime_s": 2
+        },
+        "status": "unavailable",
+        "stream": "process_cpu"
+      },
+      "label": "process-cpu #1 unavailable",
+      "replay_equal": true,
+      "source_sha256": "d10be0444e2be4a0237439c06bec420feda1726910276c976cea680e9940e464"
+    },
+    "ui03/process-cpu/process-cpu-witness.json#1": {
+      "item": {
+        "detail": {
+          "process_cpu_coverage": {
+            "active": 9,
+            "limited": true,
+            "matched": 10,
+            "reported": 8,
+            "scanned": 12,
+            "status": "observed"
+          },
+          "processes_cpu": [
+            {
+              "cpu_pct": 11,
+              "name": "task",
+              "pid": 12
+            },
+            {
+              "cpu_pct": 8,
+              "name": "worker",
+              "pid": 9
+            },
+            {
+              "cpu_pct": 7,
+              "name": "worker",
+              "pid": 8
+            },
+            {
+              "cpu_pct": 6,
+              "name": "worker",
+              "pid": 7
+            },
+            {
+              "cpu_pct": 5,
+              "name": "worker",
+              "pid": 6
+            },
+            {
+              "cpu_pct": 4,
+              "name": "worker",
+              "pid": 5
+            },
+            {
+              "cpu_pct": 3,
+              "name": "worker",
+              "pid": 4
+            },
+            {
+              "cpu_pct": 2,
+              "name": "worker",
+              "pid": 3
+            }
+          ],
+          "processes_uptime_s": 2
+        },
+        "status": "partial",
+        "stream": "process_cpu"
+      },
+      "label": "process-cpu #2 partial",
+      "replay_equal": true,
+      "source_sha256": "6cc4c35ee8a2831b9bcfd40c7417d8fe5d5ec725703260f4fef12d5094d5f9ee"
+    },
+    "ui03/process-cpu/process-cpu-witness.json#2": {
+      "item": {
+        "detail": {
+          "process_cpu_coverage": {
+            "active": 0,
+            "limited": false,
+            "matched": 12,
+            "reported": 0,
+            "scanned": 12,
+            "status": "observed"
+          },
+          "processes_cpu": [],
+          "processes_uptime_s": 2
+        },
+        "status": "partial",
+        "stream": "process_cpu"
+      },
+      "label": "process-cpu #3 partial",
+      "replay_equal": true,
+      "source_sha256": "2daf3850e3afe5e10ba25c86aa96c94d4a3995aa98a0dea6b8bbbbf4d975e543"
+    },
+    "ui03/services-connectivity-positive/witness.json#5": {
+      "item": {
+        "detail": {
+          "connectivity": {
+            "dns": {
+              "available": true,
+              "latency_ms": 3,
+              "observation_uptime_s": 2,
+              "reachable": true
+            },
+            "gateway": {
+              "available": false,
+              "observation_uptime_s": 2,
+              "reason": "probe_failed_or_incomplete"
+            },
+            "interpretation": "Reachability hints; ICMP may be filtered; DNS includes local caching; spread is max minus min of two successful replies.",
+            "ipv4": {
+              "available": true,
+              "jitter_ms": 2,
+              "latency_ms": 11,
+              "loss_pct": 0,
+              "observation_uptime_s": 2,
+              "packets_received": 2,
+              "packets_sent": 2,
+              "reachable": true
+            },
+            "ipv6": {
+              "available": true,
+              "loss_pct": 100,
+              "observation_uptime_s": 2,
+              "packets_received": 0,
+              "packets_sent": 2,
+              "reachable": false
+            }
+          },
+          "connectivity_uptime_s": 2
+        },
+        "status": "partial",
+        "stream": "connectivity"
+      },
+      "label": "connectivity #6 partial",
+      "replay_equal": true,
+      "source_sha256": "99f2dcac722f487bfeeb0161485119238620998d91fcc2239be94e332dd1c2cb"
+    },
+    "ui03/services-connectivity-positive/witness.json#7": {
+      "item": {
+        "detail": {
+          "connectivity": {
+            "dns": {
+              "available": true,
+              "latency_ms": 5,
+              "observation_uptime_s": 4,
+              "reachable": true
+            },
+            "gateway": {
+              "available": true,
+              "jitter_ms": 3,
+              "latency_ms": 8,
+              "loss_pct": 0,
+              "observation_uptime_s": 4,
+              "packets_received": 2,
+              "packets_sent": 2,
+              "reachable": true
+            },
+            "interpretation": "Reachability hints; ICMP may be filtered; DNS includes local caching; spread is max minus min of two successful replies.",
+            "ipv4": {
+              "available": true,
+              "jitter_ms": 2,
+              "latency_ms": 11,
+              "loss_pct": 0,
+              "observation_uptime_s": 4,
+              "packets_received": 2,
+              "packets_sent": 2,
+              "reachable": true
+            },
+            "ipv6": {
+              "available": true,
+              "latency_ms": 4,
+              "loss_pct": 50,
+              "observation_uptime_s": 4,
+              "packets_received": 1,
+              "packets_sent": 2,
+              "reachable": true
+            }
+          },
+          "connectivity_uptime_s": 4
+        },
+        "status": "partial",
+        "stream": "connectivity"
+      },
+      "label": "connectivity #8 partial",
+      "replay_equal": true,
+      "source_sha256": "094ba6d307f4e3ca6b98779d180d45778c4fcfc7b01df1ec5740626e940e5176"
+    },
+    "ui03/uplink/uplink-witness.json#0": {
+      "item": {
+        "detail": {
+          "clock_proof": null,
+          "uplink_scope_ids": [
+            "uplink:11111111111111111111111111111111",
+            "uplink:22222222222222222222222222222222",
+            "uplink:33333333333333333333333333333333",
+            "uplink:44444444444444444444444444444444"
+          ],
+          "uplinks": {}
+        },
+        "status": "unavailable",
+        "stream": "traffic"
+      },
+      "label": "uplink #1 unavailable",
+      "replay_equal": true,
+      "source_sha256": "ca389c3c4ce10c9cddde6ab90559784eb6317a761a0049208ed50da626c0afb1"
+    },
+    "ui03/uplink/uplink-witness.json#1": {
+      "item": {
+        "detail": {
+          "clock_proof": null,
+          "elapsed_s": 10,
+          "rx_bytes_delta": 46,
+          "tx_bytes_delta": 86,
+          "uplink_elapsed_s": 10,
+          "uplink_scope_ids": [
+            "uplink:11111111111111111111111111111111",
+            "uplink:22222222222222222222222222222222",
+            "uplink:33333333333333333333333333333333",
+            "uplink:44444444444444444444444444444444"
+          ],
+          "uplinks": {
+            "uplink:11111111111111111111111111111111": {
+              "ifindex": 1,
+              "rx_bytes_delta": "10",
+              "tx_bytes_delta": "20"
+            },
+            "uplink:22222222222222222222222222222222": {
+              "ifindex": 2,
+              "rx_bytes_delta": "11",
+              "tx_bytes_delta": "21"
+            },
+            "uplink:33333333333333333333333333333333": {
+              "ifindex": 3,
+              "rx_bytes_delta": "12",
+              "tx_bytes_delta": "22"
+            },
+            "uplink:44444444444444444444444444444444": {
+              "ifindex": 4,
+              "rx_bytes_delta": "13",
+              "tx_bytes_delta": "23"
+            }
+          }
+        },
+        "status": "valid",
+        "stream": "traffic"
+      },
+      "label": "uplink #2 valid",
+      "replay_equal": true,
+      "source_sha256": "716686a294f72d3f30f4568c68d5665896145d0f5d8a93ee924395198e73d1e4"
+    },
+    "ui03/wifi/wifi-witness.json#10": {
+      "item": {
+        "detail": {
+          "wifi": {
+            "available": true,
+            "country": "IN",
+            "interfaces_complete": true,
+            "phy_detail_limit": 8,
+            "phy_detail_reported": 0,
+            "radios": [
+              {
+                "clients": [],
+                "clients_complete": false,
+                "frequency": 5180,
+                "name": "phy0-ap0",
+                "signal_samples": 0,
+                "stations": 1,
+                "stations_available": true,
+                "survey": {
+                  "active_ms": "9007199254740999",
+                  "busy_ms": "9007199254739999",
+                  "frequency": 5180,
+                  "noise_dbm": -120
+                },
+                "width_mhz": 80
+              }
+            ]
+          },
+          "wifi_uptime_s": 10
+        },
+        "status": "partial",
+        "stream": "wifi"
+      },
+      "label": "wifi #11 partial",
+      "replay_equal": true,
+      "source_sha256": "0b0f95883a50fba2f8ec0c2ec6978a0be2b9197c0be63ae23bc6cb3575bf4603"
+    },
+    "ui03/wifi/wifi-witness.json#8": {
+      "item": {
+        "detail": {
+          "wifi": {
+            "available": true,
+            "country": "IN",
+            "interfaces_complete": true,
+            "phy_detail_limit": 8,
+            "phy_detail_reported": 8,
+            "radios": [
+              {
+                "clients": [
+                  {
+                    "client_id": "00000000000000000000000000000001",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_phy": "HE/MCS11/NSS2/80MHz/GI1",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000002",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_phy": "HE/MCS11/NSS2/80MHz/GI1",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000003",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_phy": "HE/MCS11/NSS2/80MHz/GI1",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000004",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_phy": "HE/MCS11/NSS2/80MHz/GI1",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000005",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_phy": "HE/MCS11/NSS2/80MHz/GI1",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000006",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_phy": "HE/MCS11/NSS2/80MHz/GI1",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000007",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_phy": "HE/MCS11/NSS2/80MHz/GI1",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000008",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_phy": "HE/MCS11/NSS2/80MHz/GI1",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000009",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "0000000000000000000000000000000a",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "0000000000000000000000000000000b",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "0000000000000000000000000000000c",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "0000000000000000000000000000000d",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "0000000000000000000000000000000e",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "0000000000000000000000000000000f",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000010",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000011",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000012",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000013",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000014",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000015",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000016",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000017",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  },
+                  {
+                    "client_id": "00000000000000000000000000000018",
+                    "connected_s": "40",
+                    "interval_s": 30,
+                    "rx_bytes": "18446744073709551615",
+                    "rx_bytes_delta": "9007199254740991",
+                    "rx_rate_mbps": 1201,
+                    "signal_dbm": -115,
+                    "tx_bytes": "18446744073709551615",
+                    "tx_bytes_delta": "9007199254740991",
+                    "tx_failed": "0",
+                    "tx_failed_delta": "0",
+                    "tx_retries": "4",
+                    "tx_retries_delta": "0"
+                  }
+                ],
+                "clients_complete": true,
+                "frequency": 5180,
+                "name": "phy0-ap0",
+                "signal_avg_dbm": -50,
+                "signal_samples": 24,
+                "stations": 24,
+                "stations_available": true,
+                "survey": {
+                  "active_ms": "9007199254740999",
+                  "busy_ms": "9007199254739999",
+                  "frequency": 5180,
+                  "noise_dbm": -120
+                },
+                "width_mhz": 80
+              }
+            ]
+          },
+          "wifi_uptime_s": 40
+        },
+        "status": "partial",
+        "stream": "wifi"
+      },
+      "label": "wifi #9 partial",
+      "replay_equal": true,
+      "source_sha256": "11356cf1cd8f695299618caefbf1abcd7b96f8cf233b7c1727327caf0fba0dbe"
+    }
+  },
+  "scope": "Privacy-reduced exact field-value and status projections from original native-C TEST witness fixtures, not actual physical user router or hosted source",
+  "source_provenance_notes": {
+    "source_kind": "local native C wire to actual local Worker/PGlite owner originally captured fixtures; NOT installed physical router or hosted Beta",
+    "source_sha256": "Individual-case SHA256 for independent witnesses; memory-partial uses aggregate two-source batch SHA256",
+    "wifi_client_id": "For wifi/wifi-witness.json#8 the 24 pseudonymous source client_id tokens are replaced by distinct test-only local tokens. All 24 source numeric/availability/state leaves remain source exact; identity mapping intentionally NOT preserved.",
+    "schema": "Original statuses, widths, units, nulls and positive 0 values are unchanged."
+  }
+}

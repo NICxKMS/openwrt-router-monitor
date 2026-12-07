@@ -1,3 +1,4 @@
+import {validOffsetInstant} from './v2-date-guard';
 import {trafficScopeSchema,type TrafficScope} from '@nicx/shared/v2/billing';
 import {resolveHistoryRange,type HistoryRange,type ResolutionChoice} from './v2-history-range';
 export const viewPages=['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings','Home','Network','System','Activity','Explore','Reporting'] as const;
@@ -87,7 +88,7 @@ const incidentStreams:Record<string,string>={cpu:'cpu',memory:'memory',mem_avail
 // Billing cycle boundaries are calendar instants. Refuse timestamps with
 // precision that Date cannot represent instead of silently rounding them.
 export function exactCycleInstant(value:unknown):string|null{
- if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3}0*)?(?:Z|[+-]\d{2}:\d{2})$/.test(value))return null;
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3}0*)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)||!validOffsetInstant(value))return null;
  const time=Date.parse(value);
  return Number.isFinite(time)?new Date(time).toISOString():null;
 }
@@ -97,7 +98,7 @@ export function quotaInvestigation(scope:unknown,start:unknown,end:unknown,revis
  return {scope:parsed.data,start:a,end:b,revision};
 }
 export function incidentView(metric:string,at:string,now=Date.now(),billing?:QuotaInvestigation|null):ViewIntent|null{
- const when=Date.parse(at);if(!Number.isFinite(when)||when>now||!Number.isFinite(now))return null;
+ const when=Date.parse(at);if(!validOffsetInstant(at)||!Number.isFinite(when)||when>now||!Number.isFinite(now))return null;
  if(metric==='billing_quota')return {page:'Usage',...(billing?{billing}:{}),notice:billing?'Selected the incident billing scope, cycle and policy revision. Later retained totals are not a reconstruction of the original quota decision.':'Original billing context is unavailable; this opens the current usage view, not the original quota decision.'};
  const stream=Object.hasOwn(incidentStreams,metric)?incidentStreams[metric]:null;
  const range={from:new Date(when-90*60000).toISOString(),to:new Date(Math.min(now,when+30*60000)).toISOString()};

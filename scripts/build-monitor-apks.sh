@@ -25,6 +25,11 @@ for package in nicx-telemetry luci-app-nicx-telemetry;do
     echo "SDK package/$package must point to this checkout." >&2;exit 1;
   }
 done
+# Fail BEFORE creating output or scratch, reading the signer, cleaning cached
+# packages, or invoking the SDK. Preserve the project 25 GiB floor plus a
+# conservative 2 GiB package-only build reserve on each affected filesystem.
+# The check has no cleanup side effects; no signing/trust gate is relaxed.
+python3 -B "$repo/scripts/check-build-space.py" "$sdk" "$output_path"
 umask 077
 mkdir -p "$3"
 output=$(CDPATH= cd -- "$3" && pwd -P)
@@ -43,6 +48,8 @@ for package in nicx-telemetry luci-app-nicx-telemetry;do
   # Preserve LuCI source assets: package-only SDKs may not have jsmin or
   # csstidy, and failed minification can leave empty .js.o/.css.o files.
   for step in clean compile;do
+    # Refuse another SDK write if earlier steps consumed reserved headroom.
+    python3 -B "$repo/scripts/check-build-space.py" "$sdk" "$output"
     (umask 022; NICX_MONITOR_RELEASE_VERSION="${version%-r1}" make -r -C "$sdk/package/$package" \
       TOPDIR="$sdk" BUILD_SUBDIR="package/$package" BUILD_KEY_APK_SEC="$private_key" BUILD_KEY_APK_PUB="$public_key" CONFIG_SIGN_EACH_PACKAGE=y LUCI_MINIFY_JS=0 LUCI_MINIFY_CSS=0 "$step")
   done

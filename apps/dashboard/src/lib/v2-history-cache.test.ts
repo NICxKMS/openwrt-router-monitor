@@ -40,3 +40,39 @@ describe('V2 range cache safety',()=>{
   cache.clear();expect(cache.get('big-b')).toBeUndefined();
  });
 });
+
+
+it('rejects malformed owner delta retention floors without silently pruning legitimate reported buckets',()=>{
+ const current={...base,retention_floor:'2026-02-01T00:00:00Z',rows:[
+  {bucket:'2026-02-28T00:00:00Z',mean:10},
+  {bucket:'2026-03-01T00:00:00Z',mean:20},
+ ]};
+ const next={...delta,retention_floor:'2026-02-30T00:00:00Z',rows:[{bucket:'2026-03-03T00:00:00Z',mean:30}]};
+ const cache=new HistoryCache(),key='owner/selected-router/memory/hour';
+ cache.put(key,current);
+ expect(mergeHistory(current,next,false,2160)).toBeNull();
+ expect(mergeHistory(current,{...next,retention_floor:'2026-02-28T00:00:00'},false,2160)).toBeNull();
+ expect(cache.get(key)).toEqual(current);
+ expect(cache.get(key)?.retention_epoch).toBe('1');
+ expect(cache.get(key)?.rows).toHaveLength(2);
+ expect(current.rows).toHaveLength(2);
+});
+
+it('rejects invalid raw observed_at in a purported latest delta without merging false records',()=>{
+ const current={...base,rollup_epoch:undefined,rows:[{producer_key:'1',seq:1,effective_at:'2026-02-28T00:00:00Z'}]};
+ const next={...current,revision:'9007199254740995',rows:[{producer_key:'1',seq:2,effective_at:'2026-02-30T00:00:00Z'}]};
+ expect(mergeHistory(current,next,true,400)).toBeNull();
+ expect(mergeHistory(current,{...next,rows:[{producer_key:'1',seq:2,effective_at:'2026-02-28T00:00:00'}]},true,400)).toBeNull();
+});
+
+it('preserves real leap days, timezone offsets and fractional PostgreSQL timestamps during history merge',()=>{
+ const current={...base,retention_floor:'2024-02-28T00:00:00+05:30',rows:[
+  {bucket:'2024-02-29T00:00:00.123456+05:30',mean:10},
+ ]};
+ const next={...delta,retention_floor:'2024-02-29T00:00:00+05:30',rows:[
+  {bucket:'2024-03-01T00:00:00.123456-08:00',mean:30},
+ ]};
+ expect(mergeHistory(current,next,false,2160)?.rows).toEqual([...current.rows,...next.rows]);
+ const raw={...base,rollup_epoch:undefined,rows:[{producer_key:'1',seq:1,effective_at:'2024-02-29T00:00:00.123456+05:30'}]};
+ expect(mergeHistory(raw,{...raw,revision:'9007199254740995',rows:[{producer_key:'1',seq:2,effective_at:'2024-03-01T00:00:00.123456-08:00'}]},true,400)?.rows).toHaveLength(2);
+});

@@ -23,6 +23,7 @@ struct nv_cpu_snapshot {
     struct nv_cpu_row rows[NV_CPU_MAX];
     uint64_t scheduler[NV_CPU_SCHEDULER];
     bool scheduler_present[NV_CPU_SCHEDULER];
+    bool incomplete; /* an invalid/ambiguous core row prevents aggregate comparison */
 };
 struct nv_cpu_delta {
     bool valid;

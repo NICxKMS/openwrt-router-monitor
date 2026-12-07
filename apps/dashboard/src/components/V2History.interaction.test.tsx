@@ -33,6 +33,25 @@ it('keeps draft resolution and dates local until apply and refreshes the applied
  expect(first.p_from).toBeDefined();
 });
 
+it('loads genuinely retained weekly/monthly source buckets instead of coarse leap-year fallback',async()=>{
+ vi.useFakeTimers({toFake:['Date']});
+ vi.setSystemTime(new Date('2020-03-20T12:00:00.000Z'));
+ try{
+  rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:{revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows:[]},error:null})}));
+  for(const [from,to,resolution,alignedFrom,alignedTo] of [
+   ['2018-03-21T00:00:00.000Z','2018-03-21T01:00:00.000Z','week','2018-03-19T00:00:00.000Z','2018-03-26T00:00:00.000Z'],
+   ['2015-03-01T00:00:00.000Z','2015-03-01T01:00:00.000Z','month','2015-03-01T00:00:00.000Z','2015-04-01T00:00:00.000Z'],
+  ] as const){
+   const view=render(<V2History id="fixture-device" initial={{page:'History',stream:'cpu',tier:'auto',range:{from,to}}}/>);
+   await waitFor(()=>expect(rpc.mock.calls.at(-1)?.[0]).toBe('rollup_history'));
+   const args=rpc.mock.calls.at(-1)![1];
+   expect(args).toMatchObject({p_resolution:resolution,p_from:alignedFrom,p_to:alignedTo});
+   expect(await screen.findByText('No retained observations in this range.')).toBeTruthy();
+   view.unmount();
+  }
+ }finally{vi.useRealTimers();}
+});
+
 it('keeps same-time rows independently inspectable with a full-width detail region and focus return',async()=>{
  const at='2026-12-01T09:15:00Z';
  const rows=['1','2'].map(producer_key=>({producer_key,seq:1,effective_at:at,status:1,values:{cpu_pct:35}}));
@@ -143,4 +162,38 @@ it('explains missing core rollup measures independently of measured zero and ret
   expect(table.textContent).not.toContain('— %');
   view.unmount();
  }
+});
+
+
+it('explains raw rich-source history without hiding native partial detail or claiming zero, then charts measured hourly PSI',async()=>{
+ // Raw status/values mirror UI03 exact source→owner SQL softnet #7 unavailable
+ // and #8 partial (independent fixtures); the hour bucket mirrors measured
+ // pressure PSI 2.2/0.12 in another exact independent source witness.
+ const from='2026-12-01T09:00:00Z',to='2026-12-01T11:00:00Z';
+ const rawRows=[
+  {producer_key:'7',seq:1,effective_at:'2026-12-01T09:15:00Z',clock_quality:1,status:3,values:null},
+  {producer_key:'8',seq:1,effective_at:'2026-12-01T09:16:00Z',clock_quality:1,status:2,values:null}
+ ];
+ const hourly=[{bucket:'2026-12-01T09:00:00Z',bucket_end:'2026-12-01T10:00:00Z',
+  mean:2.2,count:1,secondary_mean:0.12,secondary_count:1,sample_count:1,valid_status_count:0}];
+ rpc.mockImplementation((name:string)=>({abortSignal:()=>Promise.resolve({data:{revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows:name==='raw_history'?rawRows:hourly},error:null})}));
+ const view=render(<V2History id="fixture-device" initial={{page:'History',stream:'pressure',tier:'raw',range:{from,to}}}/>);
+ const note=await screen.findByRole('note');
+ expect(note.textContent).toContain('does not return chart-ready scalar values');
+ expect(note.textContent).toContain('No raw chart does not establish zero');
+ const table=await screen.findByRole('table');
+ expect(table.textContent).toContain('Unavailable');
+ expect(table.textContent).toContain('Partial');
+ expect(table.textContent).not.toContain('2.2');
+ expect(screen.getAllByRole('button',{name:/View detail:/})).toHaveLength(2);
+ expect(screen.queryByRole('img',{name:/Historical.*scatter chart/})).toBeNull();
+ expect(rpc.mock.calls[0][0]).toBe('raw_history');
+ view.unmount();
+ render(<V2History id="fixture-device" initial={{page:'History',stream:'pressure',tier:'hour',range:{from,to}}}/>);
+ await waitFor(()=>expect(rpc.mock.calls.at(-1)?.[0]).toBe('rollup_history'));
+ expect(screen.queryByRole('note')).toBeNull();
+ expect(await screen.findByRole('img',{name:/Historical Memory PSI some avg10/})).toBeTruthy();
+ expect(within(screen.getByRole('region',{name:'Selected chart observation'})).getByText('2.2 %')).toBeTruthy();
+ expect(screen.getByText(/1 numeric observations/)).toBeTruthy();
+ expect(rpc.mock.calls).toHaveLength(2);
 });

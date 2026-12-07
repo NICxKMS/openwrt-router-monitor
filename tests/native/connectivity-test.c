@@ -121,6 +121,14 @@ int main(void){
     c=(struct nv_connectivity){.source_ms=3000};
     for(unsigned i=0;i<NV_PROBE_COUNT;i++)c.row[i].source_ms=3000;
     emit(&c);
+    // Source-shaped successful gateway/IPv6/DNS measurements complement
+    // the existing disabled, unavailable, packet-loss and timeout cases.
+    c=(struct nv_connectivity){.source_ms=4000};
+    c.row[0]=(struct nv_probe){.source_ms=4000,.available=true,.reachable=true,.have_latency=true,.have_spread=true,.sent=2,.received=2,.latency_ms=11,.spread_ms=2};
+    c.row[1]=(struct nv_probe){.source_ms=4000,.available=true,.reachable=true,.have_latency=true,.sent=2,.received=1,.latency_ms=4};
+    c.row[2]=(struct nv_probe){.source_ms=4000,.available=true,.reachable=true,.have_latency=true,.have_spread=true,.sent=2,.received=2,.latency_ms=8,.spread_ms=3};
+    c.row[3]=(struct nv_probe){.source_ms=4000,.available=true,.reachable=true,.have_latency=true,.latency_ms=5};
+    emit(&c);
     // Only loopback; no DNS resolver or gateway source is supplied.
     int probe=socket(AF_INET,SOCK_DGRAM,IPPROTO_ICMP);
     bool supported=probe>=0;if(supported)close(probe);

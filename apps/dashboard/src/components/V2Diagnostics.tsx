@@ -23,22 +23,23 @@ function Result({deviceId,id,kind,completedAt,revision}:{deviceId:string;id:stri
  },[deviceId,id,kind],[revision]);
  return <QueryState {...q}>
   {q.data?<div className="stack">
-   <p className="small"><strong>Selected retained result:</strong> {labels[kind]}{completedAt?' · Capture finished '+when(completedAt):' · Completion time not reported'}</p>
-   {kind==='packages'?<V2PackageInventory snapshot={packageInventorySnapshot.parse(q.data.snapshot)}/>:q.data.snapshot.status==='unavailable_or_oversize'?<p>Snapshot unavailable or exceeded the safe capture limit.</p>:kind==='system'?<V2CollectorDetail stream="hardware" detail={q.data.snapshot}/>:<DiagnosticSources snapshot={q.data.snapshot}/>}
+   <p className="small"><strong>Selected retained result:</strong> {labels[kind]}{completedAt?' · Server receipt '+when(completedAt):' · Server receipt time not reported'}</p>
+   {kind==='packages'?<V2PackageInventory snapshot={packageInventorySnapshot.parse(q.data.snapshot)}/>:q.data.snapshot.status==='unavailable_or_oversize'?<p>Snapshot unavailable or exceeded the safe capture limit.</p>:kind==='system'?<V2CollectorDetail stream="hardware" detail={q.data.snapshot}/>:<DiagnosticSources snapshot={q.data.snapshot} kind={kind}/>}
    {(kind!=='packages'&&(kind!=='system'||q.data.snapshot.status==='unavailable_or_oversize'))&&<details><summary>Retained diagnostic snapshot (JSON)</summary><p className="small muted">Exact decoded retained evidence, not a live hardware read.</p><pre tabIndex={0} role="region" aria-label="Diagnostic result scroll area" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'32rem',overflow:'auto'}}>{JSON.stringify(q.data.snapshot,null,2)}</pre></details>}
    <p className="small muted">Export the entire selected reported snapshot, not a live inventory or filtered subset.</p>
-   <div className="product-actions" role="group" aria-label="Export selected retained snapshot">{(['json','csv'] as const).map(format=><Button key={format} disabled={!!q.refreshError||q.refreshing} onClick={()=>{try{if(!q.data)return;downloadV2Export({device:deviceId,kind:'diagnostic-'+kind,timezone:'UTC',metadata:{request_id:id,completed_at:completedAt,...(kind==='packages'?{inventory_semantics:'on-demand installed name/version snapshot; reported subset, not live inventory; search does not change export'}:{counter_semantics:'cumulative hardware counters; reported subset'})}},[q.data],format);setExportError('');}catch(e){setExportError(actionError(e));}}}>Export selected snapshot {format.toUpperCase()}</Button>)}</div>
+   <div className="product-actions" role="group" aria-label="Export selected retained snapshot">{(['json','csv'] as const).map(format=><Button key={format} disabled={!!q.refreshError||q.refreshing} onClick={()=>{try{if(!q.data)return;downloadV2Export({device:deviceId,kind:'diagnostic-'+kind,timezone:'UTC',metadata:{request_id:id,completed_at:completedAt,...(kind==='packages'?{inventory_semantics:'on-demand installed name/version snapshot; reported subset, not live inventory; search does not change export'}:kind==='system'?{measurement_semantics:'mixed point-in-time gauges, kernel source states, cumulative counters and bounded sparse rows; not uniform interval rates'}:kind==='ppe'?{measurement_semantics:'mixed cumulative hardware counters and bounded queue/buffer state gauges; reported sparse rows, not interval traffic rates'}:{counter_semantics:'cumulative hardware counters; reported subset'})}},[q.data],format);setExportError('');}catch(e){setExportError(actionError(e));}}}>Export selected snapshot {format.toUpperCase()}</Button>)}</div>
    {exportError&&<p role="alert">{exportError}</p>}
   </div>:<p className="small muted">No retained result is available for this request. A finished request does not guarantee a retained snapshot.</p>}
  </QueryState>;
 }
-function DiagnosticSources({snapshot}:{snapshot:Record<string,unknown>}){
+function DiagnosticSources({snapshot,kind}:{snapshot:Record<string,unknown>;kind:'ppe'|'edma'}){
  // diagnosticResult already validated the exact bounded source schema.
  const sources=snapshot.sources as Record<string,{status:string;total_rows?:number;rows:{scope:string;index:number|null;code?:number;counters:Record<string,string>}[]}>;
- return <div className="stack"><p>Capture uptime: {String(snapshot.started_uptime_s)}–{String(snapshot.finished_uptime_s)} s. Cumulative counters and reported sparse rows, not interval traffic rates.</p>
+ return <div className="stack"><p>Capture uptime: {String(snapshot.started_uptime_s)}–{String(snapshot.finished_uptime_s)} s. {kind==='ppe'?'Mixed hardware counters and bounded queue/buffer state gauges; reported sparse rows, not interval traffic rates.':'Cumulative counters and reported sparse rows, not interval traffic rates.'}</p>
  {Object.entries(sources).map(([name,source])=><section key={name} className="stack">
   <h3>{name.replaceAll('_',' ')}</h3><p><strong>Reported status:</strong> {source.status.replaceAll('_',' ')} · {source.rows.length} reported of {source.total_rows??'unknown'} source rows</p>
-  {source.rows.length>0&&<div role="region" tabIndex={0} aria-label={name+' counters scroll area'} style={{overflowX:'auto'}}><table><caption>{name} reported counters</caption><thead><tr>{['Scope','Index','Code','Counter','Exact value'].map(x=><th key={x} scope="col">{x}</th>)}</tr></thead>{source.rows.map(r=><tbody key={r.scope+':'+r.index+':'+(r.code??'')} className="ui04-counter-group">{Object.entries(r.counters).map(([counter,value])=><tr key={counter}><td>{r.scope}</td><td>{r.index??'Not applicable'}</td><td>{r.code??'Not applicable'}</td><th scope="row" aria-label={counter+', scope '+r.scope+', index '+(r.index??'not applicable')+', code '+(r.code??'not applicable')}>{counter}</th><td>{value}</td></tr>)}</tbody>)}</table></div>}
+  {source.status==='unavailable'&&<p className="small muted">Source measurements unavailable; reason unknown.</p>}
+  {source.rows.length>0&&<><p className="small muted">Scroll sideways when needed to see all counter columns.</p><div className="ui04-diagnostic-counter-scroll" role="region" tabIndex={0} aria-label={name+' counters scroll area'}><table><caption>{name} reported counters</caption><thead><tr>{['Scope','Index','Code','Counter','Exact value'].map(x=><th key={x} scope="col">{x}</th>)}</tr></thead>{source.rows.map(r=><tbody key={r.scope+':'+r.index+':'+(r.code??'')} className="ui04-counter-group">{Object.entries(r.counters).map(([counter,value])=><tr key={counter}><td>{r.scope}</td><td>{r.index??'Not applicable'}</td><td>{r.code??'Not applicable'}</td><th scope="row" aria-label={counter+', scope '+r.scope+', index '+(r.index??'not applicable')+', code '+(r.code??'not applicable')}>{counter}</th><td>{value}</td></tr>)}</tbody>)}</table></div></>}
  </section>)}</div>;
 }
 export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshBucket:number}){
@@ -67,9 +68,13 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
   finally{setBusy(false);setRevision(v=>v+1);}
  }
  async function cancel(id:string){
-  if(cancelBusy)return;
+  if(cancelBusy||busy||q.loading||q.refreshing||!!q.error||!!q.refreshError)return;
   setCancelBusy(id);setError('');
-  try{await ownerApi(path+'/'+id+'/cancel');}
+  try{
+   const reply=await ownerApi(path+'/'+id+'/cancel');
+   if(!reply||typeof reply!=='object'||Array.isArray(reply)||Object.keys(reply).length!==1||!Object.hasOwn(reply,'ok')||(reply as {ok?:unknown}).ok!==true)
+    throw new Error('Cancellation was not confirmed. Refresh the request status before retrying.');
+  }
   catch(e){setError(actionError(e));}
   finally{setCancelBusy(null);setRevision(v=>v+1);}
  }
@@ -97,9 +102,9 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
    {q.data&&<p className="small" role="status">{shown.length} matching of {q.data.length} returned requests. Ended includes completed, failed, expired and cancelled requests.</p>}
    {!q.data?.length?<div className="ui04-empty"><FileSearch size={22} aria-hidden="true"/><p>No diagnostic requests yet.</p><p className="small muted">Select a snapshot type to request a read-only capture when the router permits it.</p></div>:!shown.length?<p>No requests match this filter.</p>:shown.map(r=><section key={r.id} className="monitor-band product-diagnostic-record"  aria-label={labels[r.kind]+' diagnostic '+r.id}>
     <div className="product-incident-head"><div><h3>{labels[r.kind]}</h3><time className="small muted" dateTime={r.created_at}>Requested {when(r.created_at)}</time></div><span className="product-state-label" data-state={active(r)?'open':r.status==='failed'?'failed':'closed'}>{active(r)?<Clock3 size={15} aria-hidden="true"/>:r.status==='completed'?<CheckCircle2 size={15} aria-hidden="true"/>:r.status==='failed'?<AlertCircle size={15} aria-hidden="true"/>:<FileSearch size={15} aria-hidden="true"/>}{jobLabels[r.status]}</span></div>
-    {r.completed_at&&<p className="small muted">Finished {when(r.completed_at)}</p>}
+    {r.completed_at&&<p className="small muted">Server receipt {when(r.completed_at)}</p>}
     {r.status==='expired'&&<p className="small muted">The request expired before a result was confirmed. Check the router's reporting status and local consent before retrying.</p>}
-    {(r.status==='pending'||r.status==='claimed')&&<div className="ui04-action-row"><p className="small muted">Expires {when(r.expires_at)}</p><Button variant="ghost" disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>{cancelBusy===r.id?'Cancellation pending…':'Cancel request'}</Button></div>}
+    {(r.status==='pending'||r.status==='claimed')&&<div className="ui04-action-row"><p className="small muted">Expires {when(r.expires_at)}</p><Button variant="ghost" disabled={busy||!!cancelBusy||q.loading||q.refreshing||!!q.error||!!q.refreshError} onClick={()=>void cancel(r.id)}>{cancelBusy===r.id?'Cancellation pending…':'Cancel request'}</Button></div>}
     {r.status==='failed'&&<p className="notice warn">{r.failure_reason==='capacity_priority'?'Snapshot rejected under storage pressure.':'Snapshot unavailable or exceeded the safe capture limit.'}</p>}
     {(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Button aria-expanded={opened===r.id} onClick={()=>setOpened(v=>v===r.id?null:r.id)}>{opened===r.id?'Hide result':'Inspect retained result'}</Button>}
     {opened===r.id&&(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Result deviceId={deviceId} id={r.id} kind={r.kind} completedAt={r.completed_at} revision={revision}/>}

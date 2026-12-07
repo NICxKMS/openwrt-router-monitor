@@ -10,6 +10,23 @@ import {useDisplayTime} from '../lib/v2-timezone';
 import {exactCycleInstant,type QuotaInvestigation} from '../lib/v2-view-intent';
 import {Button,Card,QueryState} from './ui/primitives';
 
+// A transport-level HTTP 200 is not proof of a committed policy. Validate
+// the complete backend readback without adding a dashboard-only dependency.
+function confirmedBillingSave(value:unknown,scope:TrafficScope,day:number,zone:string,expectedRevision:string):boolean{
+ if(value===null||typeof value!=='object'||Array.isArray(value))return false;
+ const row=value as Record<string,unknown>,keys=Object.keys(row);
+ if(keys.length!==5||!['revision','scope','start_day','timezone','effective_at'].every(k=>Object.hasOwn(row,k)))return false;
+ if(typeof row.revision!=='string'||!/^[1-9][0-9]{0,18}$/.test(row.revision)||
+    typeof row.scope!=='string'||!trafficScopeSchema.safeParse(row.scope).success||
+    row.scope!==scope||row.start_day!==day||row.timezone!==zone)return false;
+ if(BigInt(row.revision)>9223372036854775807n)return false;
+ if(typeof row.effective_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(row.effective_at)||
+    !Number.isFinite(Date.parse(row.effective_at)))return false;
+ const [year,month,dateDay]=row.effective_at.slice(0,10).split('-').map(Number);
+ const date=new Date(0);date.setUTCFullYear(year,month-1,dateDay);
+ if(date.getUTCFullYear()!==year||date.getUTCMonth()+1!==month||date.getUTCDate()!==dateDay)return false;
+ return BigInt(row.revision)>=BigInt(expectedRevision);
+}
 type Mode='calendar_month'|'billing_cycle';
 type Totals=UsageTotals;
 
@@ -90,9 +107,10 @@ function CoverageBrief({value,compact=false}:{value:Totals;compact?:boolean}){
 }
 function PeriodComparison({current,previous,currentDates,previousDates}:{current:Totals;previous:Totals;currentDates:string;previousDates:string}){
  const values=[{name:'Selected period',dates:currentDates,usage:current,total:combined(current.rx_bytes_exact,current.tx_bytes_exact)},{name:'Previous period',dates:previousDates,usage:previous,total:combined(previous.rx_bytes_exact,previous.tx_bytes_exact)}];
+ const hasReported=values.some(v=>v.usage.rx_bytes_exact!==null||v.usage.tx_bytes_exact!==null);
  const max=values.reduce((m,v)=>{const amounts=v.total!==null?[v.total]:[v.usage.rx_bytes_exact,v.usage.tx_bytes_exact];return amounts.reduce<bigint>((largest,n)=>n!==null&&BigInt(n)>largest?BigInt(n):largest,m);},0n);
  return <section className="monitor-period-comparison analytics-period" aria-label="Reported usage comparison">
-  <div className="analytics-heading"><h3>Compare periods</h3><span className="analytics-count">Recorded bytes only · common maximum {max>0n?displayUsage(String(max)):'0 B'}</span></div>
+  <div className="analytics-heading"><h3>Compare periods</h3><span className="analytics-count">{hasReported?'Recorded bytes only · common maximum '+displayUsage(String(max)):'No attributed measurements in either period'}</span></div>
   <div className="analytics-legend analytics-direction-legend"><span data-direction="rx">Download</span><span data-direction="tx">Upload</span><span className="analytics-zero-key">Zero total</span><span className="analytics-missing-key">Unknown total</span></div>
   {values.map(v=>{
    const widths=periodWidths(v.usage.rx_bytes_exact,v.usage.tx_bytes_exact,max);
@@ -134,6 +152,7 @@ function ScopeCatalog({device,selected,choose,disabled,refresh}:{device:string;s
  </section>;
 }
 export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,archiveFrozenAt=null,initialBilling,initialCycle=false,initialDaily=false,periodDaily=false}:{deviceId:string;refreshBucket:number;manualRefreshBucket?:number;archiveFrozenAt?:string|null;initialBilling?:QuotaInvestigation;initialCycle?:boolean;initialDaily?:boolean;periodDaily?:boolean}){
+ const when=useDisplayTime();
  const [mode,setMode]=useState<Mode>(()=>initialBilling||initialCycle?'billing_cycle':initialMode(deviceId));
  const [scope,setScope]=useState<TrafficScope>(initialBilling?.scope??'combined');
  const [reference,setReference]=useState<string|null>(initialBilling?.start??null);
@@ -169,7 +188,9 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   if(!edit||saving)return;
   setSaving(true);setError('');
   try{
-   await ownerApi('/api/v2/devices/'+deviceId+'/billing-policy',{expected_revision:edit.revision,...(scope==='combined'?{}:{scope}),start_day:edit.day,timezone:edit.zone,...(edit.quota?{quota_gb:Number(edit.quota)}:edit.hadQuota?{quota_gb:null}:{})},'PUT');
+   const reply=await ownerApi('/api/v2/devices/'+deviceId+'/billing-policy',{expected_revision:edit.revision,...(scope==='combined'?{}:{scope}),start_day:edit.day,timezone:edit.zone,...(edit.quota?{quota_gb:Number(edit.quota)}:edit.hadQuota?{quota_gb:null}:{})},'PUT');
+   if(!confirmedBillingSave(reply,scope,edit.day,edit.zone,edit.revision))
+    throw new Error('Billing settings save was not confirmed. Refresh the reported policy before retrying.');
    setEdit(null);setReference(null);setRevision(null);setRefresh(v=>v+1);
   }catch(e){setError(actionError(e));const status=(e as {status?:number})?.status;if(status===undefined||status===409||status>=500)setRefresh(v=>v+1);}
   finally{setSaving(false);}
@@ -240,11 +261,11 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
     {!initialDaily&&dailyPanel}
     <section className="monitor-band" aria-label="Measurement coverage"><h3>How complete is this measurement?</h3><details open={!periodDaily||undefined}><summary>Measurement coverage and exact accounting</summary><UsageCoverage value={summary.current}/></details>
     {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {exactDescription(summary.current.unallocated_all_retained.rx_bytes)}, upload {exactDescription(summary.current.unallocated_all_retained.tx_bytes)}. Reported interval duration excluded from calendar attribution: download {reportedHours(summary.current.unallocated_all_retained.rx_reported_interval_ms)}, upload {reportedHours(summary.current.unallocated_all_retained.tx_reported_interval_ms)}. These are retained totals, not a gap count for this period.</p>}
-    <p className="small muted">{scope!==summary.policy_scope?'Inherited combined calendar. ':'Independent selected-scope calendar. '}Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
+    <p className="small muted">{scope!==summary.policy_scope?'Inherited combined calendar. ':'Independent selected-scope calendar. '}Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.{summary.computed_at&&<> Calculated {when(summary.computed_at)}.</>}</p>
     </section>
     <div role="group" aria-label="Export selected usage summary">{(['json','csv'] as const).map(format=><Button key={format} disabled={!query.isCurrent||query.refreshing||!!query.refreshError||saving||!!edit} onClick={()=>{try{
       const {current,previous,...metadata}=summary;
-      downloadV2Export({device:deviceId,kind:'usage-'+scope+'-'+mode,timezone:'UTC',metadata:{...metadata,...(archiveFrozenAt?{legacy_archive_context:{frozen_at:archiveFrozenAt,selected_period_relation:freezeRelation(archiveFrozenAt,summary.start_at,summary.end_at),semantics:'Verified V1 archive timestamp only; no combined total or inferred first V2 interval/gap'}}:{}),calendar_timezone:summary.timezone,export_scope:'selected ledger only; current and previous summary, not individual observations',units:{bytes:'exact decimal strings',durations:'milliseconds',quota_gb:'decimal GB'},interval_semantics:'reported intervals are not unique wall time; coverage is a conservative lower bound; unallocated totals cover all retained periods'}},[{period:'selected',start_date:summary.start_date,end_date:summary.end_date,start_at:summary.start_at,end_at:summary.end_at,...current},{period:'previous',start_date:summary.previous_start_date,end_date:summary.start_date,...previous}],format);setExportError('');
+      downloadV2Export({device:deviceId,kind:'usage-'+scope+'-'+mode,timezone:'UTC',metadata:{...metadata,...(archiveFrozenAt?{legacy_archive_context:{frozen_at:archiveFrozenAt,selected_period_relation:freezeRelation(archiveFrozenAt,summary.start_at,summary.end_at),semantics:'Verified V1 archive timestamp only; no combined total or inferred first V2 interval/gap'}}:{}),calendar_timezone:summary.timezone,export_scope:'selected ledger only; current and previous summary, not individual observations',units:{bytes:'exact decimal strings',durations:'milliseconds',quota_gb:'decimal GB'},interval_semantics:'reported intervals are not unique wall time; coverage is a conservative lower bound; unallocated totals cover all retained periods'}},[{period:'selected',start_date:summary.start_date,end_date:summary.end_date,start_at:summary.start_at,end_at:summary.end_at,...current},{period:'previous',start_date:summary.previous_start_date,end_date:summary.start_date,...(summary.previous_start_at?{start_at:summary.previous_start_at}:{}),end_at:summary.start_at,...previous}],format);setExportError('');
     }catch(e){setExportError(actionError(e));}}}>Export usage {format.toUpperCase()}</Button>)}</div>
     <p className="small muted">Export includes the selected ledger and comparison period, exact byte strings, calendar policy, coverage and uncertainty; no other ledger is added and no additional query is made.</p>
     {exportError&&<p role="alert">{exportError}</p>}

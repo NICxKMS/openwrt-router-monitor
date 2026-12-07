@@ -25,3 +25,39 @@ describe('matched uptime firmware comparison',()=>{
   expect(()=>compareBootSamples([row(60000,10)],[],'cpu',0,60)).toThrow(/outside/);
  });
 });
+
+describe('firmware comparison numeric source bounds',()=>{
+ const base=(ms:number,values:Partial<BootRow>,status=1):BootRow=>({
+  producer_key:'9007199254740993',seq:ms,source_ms:ms,interval_start_ms:ms-1000,status,...values,
+ });
+ it.each([
+  ['CPU percentage below SQL minimum','cpu',{cpu_pct:-0.01},{cpu_pct:0}],
+  ['CPU percentage above SQL maximum','cpu',{cpu_pct:100.01},{cpu_pct:100}],
+  ['negative available-memory bigint','memory',{mem_available_kb:-1,mem_total_kb:100},{mem_available_kb:0,mem_total_kb:100}],
+  ['fractional available-memory bigint','memory',{mem_available_kb:0.5,mem_total_kb:100},{mem_available_kb:0,mem_total_kb:100}],
+  ['unsafe rounded available-memory bigint','memory',{mem_available_kb:Number.MAX_SAFE_INTEGER+1,mem_total_kb:100},{mem_available_kb:0,mem_total_kb:100}],
+  ['unreported total memory with reported available memory','memory',{mem_available_kb:0},{mem_available_kb:0,mem_total_kb:100}],
+  ['available memory greater than total','memory',{mem_available_kb:101,mem_total_kb:100},{mem_available_kb:0,mem_total_kb:100}],
+  ['invalid total memory equal to zero','memory',{mem_available_kb:0,mem_total_kb:0},{mem_available_kb:0,mem_total_kb:100}],
+  ['CPU utilization with missing required interval start','cpu',{cpu_pct:30,interval_start_ms:null},{cpu_pct:0}],
+  ['CPU utilization with negative interval start','cpu',{cpu_pct:30,interval_start_ms:-1},{cpu_pct:0}],
+  ['CPU utilization with interval start equal to source uptime','cpu',{cpu_pct:30,interval_start_ms:1000},{cpu_pct:0}],
+  ['temperature below SQL minimum','temperature',{temp_c:-100.01},{temp_c:-100}],
+  ['temperature above SQL maximum','temperature',{temp_c:200.01},{temp_c:200}],
+ ] as const)('rejects out-of-range numeric HTTP200 readings: %s',(_label,metric,left,right)=>{
+  const result=compareBootSamples([base(1000,left)],[base(2000,right)],metric,0,60);
+  expect(result.points).toEqual([]);
+  expect(result).toMatchObject({aRows:1,bRows:1,aOmitted:1,bOmitted:0,aBins:0,bBins:1});
+ });
+ it('preserves source-valid zero, upper bound, partial status, and negative in-range temperature',()=>{
+  for(const [metric,left,right] of [
+   ['cpu',{cpu_pct:0},{cpu_pct:100}],
+   ['memory',{mem_available_kb:0,mem_total_kb:100},{mem_available_kb:0,mem_total_kb:100}],
+   ['temperature',{temp_c:-100},{temp_c:200}],
+  ] as const){
+   const result=compareBootSamples([base(1000,left,2)],[base(2000,right)],metric,0,60);
+   expect(result.points).toHaveLength(1);
+   expect(result.points[0]).toMatchObject({a:metric==='temperature'?-100:0,b:metric==='temperature'?200:metric==='cpu'?100:0,a_count:1,b_count:1});
+  }
+ });
+});

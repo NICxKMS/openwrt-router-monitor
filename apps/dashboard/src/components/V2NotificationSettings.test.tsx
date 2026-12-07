@@ -99,6 +99,90 @@ describe('V2 explicit owner notification settings',()=>{
   });
 });
 
+it.each([
+ ['civil date rollover','2026-02-30T18:00:00Z'],
+ ['missing explicit offset','2026-12-06T18:00:00'],
+ ['unbounded timezone offset','2026-12-06T18:00:00+24:00'],
+ ['implausibly far-future observation','3026-12-06T18:00:00Z'],
+ ['invalid offset February day','2026-02-30T18:00:00+05:30'],
+] as const)('refuses invalid notification owner observed_at HTTP200 %s before rendering controls',async(_kind,observed_at)=>{
+ api.mockResolvedValueOnce(state({enabled:true,observed_at}));
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification status was not confirmed.');
+ expect(screen.queryByText('Notification queue enabled')).toBeNull();
+ expect(screen.queryByText('Notification queue disabled')).toBeNull();
+ expect(screen.queryByRole('button',{name:'Disable notification queue'})).toBeNull();
+ expect(screen.queryByRole('button',{name:'Enable notification queue'})).toBeNull();
+ expect(api).toHaveBeenCalledTimes(1);
+ expect(api.mock.calls[0].slice(0,3)).toEqual([path,undefined,'GET']);
+});
+
+it('does not claim successful notification mutation from an invalid backend observed_at',async()=>{
+ api.mockResolvedValueOnce(state()).mockResolvedValueOnce(state({enabled:true,observed_at:'2026-02-30T18:00:00Z'})).mockResolvedValueOnce(state());
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification queue disabled');
+ fireEvent.click(button('Enable notification queue'));
+ await screen.findByText(/Change was not confirmed/);
+ expect(screen.queryByText('Queue opt-in confirmed.')).toBeNull();
+ expect(api.mock.calls.filter(c=>c[2]==='PUT')).toHaveLength(1);
+ await screen.findByText('Notification queue disabled');
+ expect(api).toHaveBeenCalledTimes(3);
+});
+
+it('accepts a real calendar day with explicit positive UTC offset and fractional seconds',async()=>{
+ api.mockResolvedValueOnce(state({observed_at:'2026-12-01T05:30:00.123456+05:30'}));
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification queue disabled');
+ expect(button('Enable notification queue').disabled).toBe(false);
+ expect(screen.queryByText(/Notification status was not confirmed/)).toBeNull();
+ expect(api).toHaveBeenCalledTimes(1);
+});
+
+it('rejects extra owner notification fields rather than accepting unverified shape',async()=>{
+ api.mockResolvedValueOnce(state({delivery_token:'unexpected'}));
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification status was not confirmed.');
+ expect(screen.queryByRole('button',{name:'Enable notification queue'})).toBeNull();
+ expect(api).toHaveBeenCalledTimes(1);
+});
+
+it('rejects impossible revoked owner with a positive delivery transport claim',async()=>{
+ api.mockResolvedValueOnce(state({enabled:true,revoked:true,delivery_available:true}));
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification status was not confirmed.');
+ expect(screen.queryByText('Delivery transport available for this owner.')).toBeNull();
+ expect(screen.queryByText('Notification queue enabled')).toBeNull();
+ expect(screen.queryByRole('button',{name:'Disable notification queue'})).toBeNull();
+ expect(api).toHaveBeenCalledTimes(1);
+});
+
+it('does not confirm a queue mutation from an impossible revoked transport PUT reply',async()=>{
+ api.mockResolvedValueOnce(state())
+  .mockResolvedValueOnce(state({enabled:true,revoked:true,delivery_available:true}))
+  .mockResolvedValueOnce(state({enabled:true,revoked:true,delivery_available:false}));
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification queue disabled');
+ fireEvent.click(button('Enable notification queue'));
+ await screen.findByText(/Change was not confirmed/);
+ expect(screen.queryByText('Queue opt-in confirmed.')).toBeNull();
+ await screen.findByText('Notification queue enabled');
+ expect(screen.getByText(/Router credential is revoked/)).toBeTruthy();
+ expect(screen.getByText(/Delivery unavailable:/)).toBeTruthy();
+ expect(screen.queryByText('Delivery transport available for this owner.')).toBeNull();
+ expect(api.mock.calls.filter(c=>c[2]==='PUT')).toHaveLength(1);
+ expect(api).toHaveBeenCalledTimes(3);
+});
+
+it('allows reported revoked owner only with delivery explicitly unavailable',async()=>{
+ api.mockResolvedValueOnce(state({enabled:true,revoked:true,delivery_available:false}));
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification queue enabled');
+ expect(screen.getByText(/Router credential is revoked/)).toBeTruthy();
+ expect(screen.getByText(/Delivery unavailable:/)).toBeTruthy();
+ expect(screen.queryByText('Delivery transport available for this owner.')).toBeNull();
+ expect(api).toHaveBeenCalledTimes(1);
+});
+
 it('keeps the last preference receipt distinct from a failed status read',async()=>{
  api.mockResolvedValueOnce(state()).mockResolvedValueOnce(state({enabled:true})).mockRejectedValueOnce(new Error('fixture read failed'));
  render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);

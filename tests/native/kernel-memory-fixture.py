@@ -63,6 +63,33 @@ with tempfile.TemporaryDirectory(prefix="nicx-kmem-") as tmp:
     assert all(x["name"]=="wifi" and "id" not in x for x in no_salt["detail"]["memory"]["reservations"])
     assert "50000000" not in json.dumps(no_salt) and "51000000" not in json.dumps(no_salt)
     for r in rows:print(json.dumps(r,separators=(",",":")))
+    # A Linux-shaped socket snapshot may include fewer fields per protocol;
+    # the native C parser must retain real zero and nonzero values without
+    # filling counters omitted by the kernel. No physical JIDU claim.
+    sock=proc/"net"/"sockstat"
+    source={"used":15,
+      "TCP":{"inuse":1,"orphan":0,"tw":2,"alloc":3,"mem":4},
+      "UDP":{"inuse":2,"mem":0},"UDPLITE":{"inuse":1},
+      "RAW":{"inuse":0},"FRAG":{"inuse":1,"memory":4}}
+    sock.write_text("sockets: used 15\nTCP: inuse 1 orphan 0 tw 2 alloc 3 mem 4\n"
+                    "UDP: inuse 2 mem 0\nUDPLITE: inuse 1\nRAW: inuse 0\n"
+                    "FRAG: inuse 1 memory 4\n")
+    rows=capture();m=rows[0]["detail"]["memory"]
+    assert m["sockets"]==source,(m["sockets"],source)
+    assert rows[0]["stream"]=="hardware" and rows[0]["status"]=="partial"
+    for r in rows:print(json.dumps(r,separators=(",",":")))
+    # Kernel may expose NO socket source; it must remain missing, not turn
+    # into zero, while independent memory, zones and zram remain intact.
+    sock.unlink()
+    rows=capture();m=rows[0]["detail"]["memory"]
+    assert m["sockets"]=={} and m["swap"]=={"total_kb":221180,"free_kb":0}
+    for r in rows:print(json.dumps(r,separators=(",",":")))
+    # A malformed numeric socket counter invalidates only that independent
+    # source family; it must never poison unrelated valid memory counters.
+    sock.write_text("sockets: used 15\nTCP: inuse broken orphan 0\n")
+    rows=capture();m=rows[0]["detail"]["memory"]
+    assert m["sockets"]=={} and m["swap"]["total_kb"]==221180
+    for r in rows:print(json.dumps(r,separators=(",",":")))
     # Broken/duplicate counters must not produce fake healthy zeros; other families survive.
     (proc/"meminfo").write_text("MemTotal: 1 kB\nMemTotal: 2 kB\n")
     (proc/"buddyinfo").write_text("Node 0, zone Normal 18446744073709551616\n")
@@ -71,4 +98,4 @@ with tempfile.TemporaryDirectory(prefix="nicx-kmem-") as tmp:
     rows=capture();m=rows[0]["detail"]["memory"]
     assert m["accounting_kb"]=={} and m["kernel_kb"]=={} and m["free_blocks"]==[] and "slab" not in m and "allocinfo" not in m
     for r in rows:print(json.dumps(r,separators=(",",":")))
-print("PASS kernel memory shell oracle, exact buckets, ranks, zones, sockets, zram, private DT reservation IDs and malformed sources",file=sys.stderr)
+print("PASS kernel memory shell oracle, native Linux-shaped 5-family socket zero/positive, absent/malformed socket source preserving independent swap, privacy and numeric memory",file=sys.stderr)

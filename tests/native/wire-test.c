@@ -96,6 +96,56 @@ int main(void){
     const char partial_total[]="MemTotal: 100 MB\nMemAvailable: 20 kB\nCached: 0 kB\n";
     assert(nv_memory_parse(partial_total,sizeof partial_total-1,&mem));meta.seq++;
     assert(nv_wire_memory(&meta,&mem,out,sizeof out,&len));emit(out,len);
+    const char partial_cpu[]="cpu 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu0 9007199254741003 4 110 220 55 6 8 1 24 1\nctxt invalid\nintr 100 0 1\nintr 101 0 2\nprocs_running 0\nprocs_blocked 2\n";
+    assert(nv_cpu_parse(partial_cpu,sizeof partial_cpu-1,20000,&now));
+    assert(nv_cpu_measure(&old,&now,&m));meta.seq++;
+    assert(nv_wire_cpu(&meta,&now,&m,true,0.37,out,sizeof out,&len));emit(out,len);
+    // All optional scheduler counters are independently evidenced after
+    // malformed/duplicate source tests. No counter is defaulted to zero.
+    const char full_sched[]="cpu 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu0 9007199254741003 4 110 220 55 6 8 1 24 1\nctxt 18446744073709551615\nintr 9007199254740999 0 1\nsoftirq 0\nprocs_running 0\nprocs_blocked 2\nprocesses 7\n";
+    assert(nv_cpu_parse(full_sched,sizeof full_sched-1,20000,&now));
+    assert(nv_cpu_measure(&old,&now,&m));meta.seq++;
+    assert(nv_wire_cpu(&meta,&now,&m,true,0.37,out,sizeof out,&len));emit(out,len);
+    // Positive independent reclaimable/unreclaimable fields: not inferred
+    // from total or slab, and an observed zero is still a reading.
+    const char reclaimable_mem[]="MemTotal: 100 kB\nMemAvailable: 20 kB\nMemFree: 0 kB\nCached: 6 kB\nSlab: 8 kB\nSReclaimable: 4 kB\nSUnreclaim: 0 kB\n";
+    assert(nv_memory_parse(reclaimable_mem,sizeof reclaimable_mem-1,&mem));meta.seq++;
+    assert(nv_wire_memory(&meta,&mem,out,sizeof out,&len));emit(out,len);
+    // Read-only firewall offload settings are independent: the hardware
+    // setting may be on, off or unknown regardless of the count gauge.
+    struct nv_conntrack offload={.count_valid=true,.max_valid=true,.count=0,.max=65536,.offload={NV_ON,NV_OFF}};
+    meta.seq++;assert(nv_wire_conntrack(&meta,&offload,out,sizeof out,&len));emit(out,len);
+    offload.offload.hardware=NV_ON;
+    meta.seq++;assert(nv_wire_conntrack(&meta,&offload,out,sizeof out,&len));emit(out,len);
+    const char partial_core[]="cpu 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu0 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu1 malformed 2 3 4 5 6 7 8 9 10\n";
+    assert(nv_cpu_parse(partial_core,sizeof partial_core-1,20000,&now)&&now.incomplete);
+    assert(nv_cpu_measure(&old,&now,&m)&&!m.aggregate.valid&&m.cores[0].value.valid);
+    meta.seq++;assert(nv_wire_cpu(&meta,&now,&m,true,0.37,out,sizeof out,&len));emit(out,len);
+    // Preserve primary gauges while the optional memory breakdown does
+    // not fit: a normal full result is NOT evidence that a small result
+    // contains every measurement.
+    bool memory_budget=false;
+    for(size_t cap=140;cap<=350;cap++){
+        if(nv_wire_memory(&meta,&mem,out,cap,&len)&&strstr(out,"detail_omitted")){
+            meta.seq++;memory_budget=true;emit(out,len);break;
+        }
+    }
+    assert(memory_budget);
+    // Ordinary WAN traffic likewise preserves the exact primary counters
+    // when source-shaped interface breakdown hits the byte budget.
+    struct nv_links src_before={.source_ms=10000,.count=1,.discovery_complete=true,
+      .rows={{.role=NV_WAN,.name="eth0",.ifindex=1,.rx=1,.tx=2}}};
+    struct nv_links src_after=src_before;src_after.source_ms=20000;
+    src_after.rows[0].rx=11;src_after.rows[0].tx=22;
+    struct nv_traffic budget_traffic;
+    assert(nv_traffic_measure(&src_before,&src_after,&budget_traffic)&&budget_traffic.combined_valid);
+    bool traffic_budget=false;
+    for(size_t cap=160;cap<=600;cap++){
+        if(nv_wire_traffic(&meta,&src_after,&budget_traffic,NULL,out,cap,&len)&&strstr(out,"detail_omitted")){
+            meta.seq++;traffic_budget=true;emit(out,len);break;
+        }
+    }
+    assert(traffic_budget);
     assert(!nv_wire_temperature(&meta,true,42,out,10,&len));
     return 0;
 }
