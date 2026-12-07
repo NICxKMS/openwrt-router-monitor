@@ -86,6 +86,41 @@ class NativeSupplementalAdapterTest(unittest.TestCase):
         for name in ("LUCI_MINIFY_JS", "LUCI_MINIFY_CSS"):
             self.assertEqual(sum(line.startswith(name+":=0") for line in recipe.splitlines()),1)
 
+    def test_luci_public_directory_modes_are_normalized_by_real_recipe_hook(self):
+        # Reproduce private-source extraction with umask 077 without touching
+        # source, SDK cache, signing keys, router, or hosted infrastructure.
+        import shutil
+        recipe=(ROOT/"openwrt/luci-app-nicx-telemetry/Makefile").read_text()
+        label="define Build/Prepare/luci-app-nicx-telemetry\n"
+        self.assertEqual(recipe.count(label),1)
+        hook=recipe.split(label,1)[1].split("\nendef",1)[0]
+        self.assertIn('-type d -exec chmod 0755 {} +',hook)
+        with tempfile.TemporaryDirectory(prefix="nicx-luci-private-mode-fixture-") as tmp:
+            build=Path(tmp)/"build"
+            source=ROOT/"openwrt/luci-app-nicx-telemetry"
+            shutil.copytree(source/"htdocs",build/"htdocs")
+            shutil.copytree(source/"root",build/"root")
+            files=[
+                build/"htdocs/luci-static/resources/nicx-telemetry.css",
+                build/"htdocs/luci-static/resources/view/nicx-telemetry.js",
+                build/"root/usr/share/luci/menu.d/luci-app-nicx-telemetry.json",
+                build/"root/usr/share/rpcd/acl.d/luci-app-nicx-telemetry.json",
+            ]
+            before={p.relative_to(build):hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in files}
+            dirs=sorted((p for p in build.rglob("*") if p.is_dir()),key=lambda p:len(p.parts),reverse=True)
+            for p in files:p.chmod(0o600)
+            for p in dirs:p.chmod(0o700)
+            for p in (build/"htdocs",build/"root"):p.chmod(0o700)
+            self.assertTrue(all(stat.S_IMODE(p.stat().st_mode)==0o700 for p in dirs))
+            commands=hook.replace("$(PKG_BUILD_DIR)",str(build))
+            subprocess.run(["sh","-eu","-c",commands],check=True,capture_output=True,timeout=10)
+            self.assertTrue(all(stat.S_IMODE(p.stat().st_mode)==0o755
+                                for p in [*dirs,build/"htdocs",build/"root"]))
+            self.assertTrue(all(stat.S_IMODE(p.stat().st_mode)==0o644 for p in files))
+            self.assertEqual({p.relative_to(build):hashlib.sha256(p.read_bytes()).hexdigest()
+                              for p in files},before)
+
     def test_bad_firmware_channel_jobs_and_tag_refused(self):
         for env in ("", "production", "fake", "BETA"):
             with patch.dict(os.environ,{"JIDU6111_FIRMWARE_CHANNEL":env}):
