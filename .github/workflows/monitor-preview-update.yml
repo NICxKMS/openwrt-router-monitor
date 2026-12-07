@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 -B -c 'import sys;sys.path.insert(0,"scripts");from release_version import ReleaseVersion;ReleaseVersion.parse(sys.argv[1]).require_private_alpha_update()' "$PRIVATE_RELEASE_TAG"
+          python3 -B -c 'import sys;sys.path.insert(0,"scripts");import runpy;runpy.run_path("scripts/check-alpha-integration.py")["check_private_activation_tag"](sys.argv[1])' "$PRIVATE_RELEASE_TAG"
           run=$(python3 -B scripts/check-alpha-integration.py --source-commit "$GITHUB_SHA" --wait-for-ci --release-tag "$PRIVATE_RELEASE_TAG")
           echo "ci_run=$run" >> "$GITHUB_OUTPUT"
           echo "release_tag=$PRIVATE_RELEASE_TAG" >> "$GITHUB_OUTPUT"

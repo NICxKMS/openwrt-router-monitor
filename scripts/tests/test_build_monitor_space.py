@@ -44,17 +44,18 @@ class DiskGuardTests(unittest.TestCase):
             with self.subTest(bad=bad),self.assertRaises(self.guard.SpaceGuardError):
                 self.guard.parse_df_available_kib(bad)
 
-    def test_binary_25_gib_floor_plus_reserved_build_space(self):
+    def test_warm_firmware_live_floor_plus_apk_scratch_reserve(self):
         threshold=self.guard.REQUIRED_FREE_KIB
-        self.assertEqual(self.guard.FLOOR_KIB,25*GIB//KIB)
-        self.assertGreaterEqual(self.guard.BUILD_RESERVE_KIB,2*GIB//KIB)
+        self.assertEqual(self.guard.FLOOR_KIB,1536*1024)
+        self.assertEqual(self.guard.BUILD_RESERVE_KIB,512*1024)
+        self.assertEqual(threshold,2*GIB//KIB)
         for free,passes in ((threshold-1,False),(threshold,True),(threshold+1,True),
-                            (25*GIB//KIB+1,False)):
+                            (1536*1024+1,False)):
             with self.subTest(free=free):
                 if passes:
                     self.guard.check_available_kib(free,"sdk")
                 else:
-                    with self.assertRaisesRegex(self.guard.SpaceGuardError,"25 GiB"):
+                    with self.assertRaisesRegex(self.guard.SpaceGuardError,"2 GiB"):
                         self.guard.check_available_kib(free,"sdk")
 
     def test_df_command_fails_closed_on_failure_or_unavailable(self):
@@ -69,15 +70,37 @@ class DiskGuardTests(unittest.TestCase):
                 with self.assertRaises(self.guard.SpaceGuardError):
                     self.guard.df_available_kib(Path("/tmp"))
 
+    def test_inode_parser_and_minimum_reject_missing_or_exhausted(self):
+        good="Filesystem Inodes IUsed IFree IUse% Mounted on\n/dev/sdd 7143424 2214777 4928647 32% /\n"
+        self.assertEqual(self.guard.parse_df_available_inodes(good),4928647)
+        self.guard.check_available_inodes(8192,"sdk")
+        for count in (8191,-1,None,True):
+            with self.subTest(free=count),self.assertRaises(self.guard.SpaceGuardError):
+                self.guard.check_available_inodes(count,"sdk")
+        for bad in ("",good+"second\n",good.replace("4928647","-1"),
+                    good.replace("4928647","nan"),good.replace("7143424","1"),
+                    good.replace("32%","bad"),good.replace("IFree","Total")):
+            with self.subTest(bad=bad),self.assertRaises(self.guard.SpaceGuardError):
+                self.guard.parse_df_available_inodes(bad)
+
+    def test_inode_probe_fails_closed_without_mutating_filesystem(self):
+        for err in (FileNotFoundError("df"),subprocess.TimeoutExpired("df",5),
+                    subprocess.CalledProcessError(1,"df")):
+            with self.subTest(err=type(err).__name__),patch.object(self.guard.subprocess,"run",side_effect=err):
+                with self.assertRaises(self.guard.SpaceGuardError):
+                    self.guard.df_available_inodes(Path("/tmp"))
+
     def test_per_filesystem_dedup_and_split_sdk_output_tmpdir(self):
         # No filesystem read or df command: all disk usage/device fields stubbed.
         with patch.object(self.guard,"nearest_existing",side_effect=lambda p:Path(str(p))) as nearest, \
              patch.object(self.guard.os,"stat",side_effect=lambda path:Mock(st_dev=1 if str(path) in ("/sdk","/sdk/out") else 2)), \
              patch.object(self.guard,"df_available_kib",side_effect=[self.guard.REQUIRED_FREE_KIB,
-                    self.guard.REQUIRED_FREE_KIB-1]) as df:
+                    self.guard.REQUIRED_FREE_KIB-1]) as df, \
+             patch.object(self.guard,"df_available_inodes",return_value=self.guard.REQUIRED_FREE_INODES) as inodes:
             with self.assertRaisesRegex(self.guard.SpaceGuardError,"temporary"):
                 self.guard.validate_paths([("sdk","/sdk"),("output","/sdk/out"),("temporary","/tmp")])
             self.assertEqual(df.call_count,2)
+            self.assertEqual(inodes.call_count,1)
             self.assertEqual(nearest.call_count,3)
 
     def test_nearest_existing_path_is_noncreating_and_missing_fs_fails(self):
