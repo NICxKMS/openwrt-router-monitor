@@ -33,6 +33,16 @@ async function run(){
    window.statusFixture=fixture;window.panel=make(fixture,{enabled:'1'});document.querySelector('main').append(window.panel.node);window.initiallyMissingPanel=make(null,{enabled:'1'});window.initiallyMissingPanel.node.id='initially-missing-status';
   },{prefix,fixture});
   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
+  // Native per-item rejected receipts do not become stored observations when
+  // the same agent has an HTTP 200 + recent acknowledgment. The total alone
+  // does not establish a current outage or justify a false red status.
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,server_rejected_count:6868}));
+  await page.getByText(/6,868 cumulative server-rejected observations/).waitFor();
+  await page.getByText(/does not establish whether rejection is continuing/).waitFor();
+  await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,server_rejected_count:0}));
+  await page.getByText('The monitoring server acknowledged a recent upload.').waitFor();
+  await page.evaluate(()=>window.panel.update(window.statusFixture));
   await page.getByText(/spool allocation limit used; pending count not inferred/).waitFor();
   const pending=page.locator('.nicx-status-cell').filter({hasText:'Pending records at capture'});
   const oldest=page.locator('.nicx-status-cell').filter({hasText:'Oldest pending record at capture'});
@@ -59,6 +69,7 @@ async function run(){
   await page.getByText('Runtime counters and agent resources',{exact:true}).click();
   const cell=label=>page.locator('.nicx-status-cell').filter({has:page.getByText(label,{exact:true})}).locator('dd');
   assert.equal(await cell('Agent parent RSS / peak').innerText(),'0 KiB / Not reported by agent');
+  assert.equal(await cell('Server-rejected observations (cumulative)').innerText(),'Not reported by agent');
   assert.equal(await cell('Agent parent CPU share').innerText(),'Less than 0.01%');
   assert.equal(await cell('Service CPU share').innerText(),'0.00%');
   assert.equal(await cell('Charged service RAM').innerText(),'Unavailable as a total: partial coverage');

@@ -199,7 +199,16 @@ function healthState(s,config) {
     if(!fresh)return {tone:'unknown',title:_('Agent running · freshness unverified'),detail:_('This agent does not provide a current status timestamp. Test the saved connection to check authentication.'),age:age};
     if(validDeviceId(config.device_id)&&validDeviceId(s.device_id)&&config.device_id!==s.device_id)return {tone:'warn',title:_('Reported device does not match saved ID'),detail:_('The receipt belongs to the reported device, not necessarily the saved connection. Check Connection before relying on upload health.'),age:age};
     if(s.clock_synced===false)return {tone:'warn',title:_('Router clock unverified'),detail:_('Upload timestamps may be unavailable until the router synchronizes its clock.'),age:age};
-    if(age!==null)return {tone:'good',title:_('Recent acknowledged upload'),detail:_('The monitoring server acknowledged a recent upload.'),age:age};
+    if(age!==null){
+        // A valid upload receipt can reject individual observations. A
+        // cumulative rejection count is historical, not proof of an active
+        // rejection condition; never turn it into a current health alarm.
+        var rejected=finite(s.server_rejected_count);
+        var rejectedKnown=rejected!==null&&Number.isSafeInteger(rejected)&&rejected>0;
+        return {tone:'good',title:_('Recent acknowledged upload'),detail:rejectedKnown?
+            _('The monitoring server acknowledged a recent upload, but the agent reports %s cumulative server-rejected observations. Those receipts did not store their rejected items. This total does not establish whether rejection is continuing.').format(rejected.toLocaleString()):
+            _('The monitoring server acknowledged a recent upload.'),age:age};
+    }
     if(finite(s.last_ack_uptime_ms)>0)return {tone:'unknown',title:_('Acknowledgment time unverified'),detail:_('The reported receipt time does not match this status capture. Current delivery is unconfirmed.')};
     if(finite(s.last_ack_uptime_ms)===null)return {tone:'unknown',title:_('Acknowledgment unavailable'),detail:_('The agent did not report an acknowledgment timestamp.')};
     return {tone:'unknown',title:_('Waiting for first acknowledgment'),detail:_('The agent is running; a successful upload has not yet been confirmed.'),age:age};
@@ -326,7 +335,7 @@ function makeNativeHealthPanel(){
 function makeStatusPanel(initial,config) {
     var title=E('h3',{},''), detail=E('p',{},''), freshness=E('p',{'class':'nicx-muted'},''), serviceState=E('p',{'class':'nicx-muted nicx-service-state'},'');
     var banner=E('div',{'class':'nicx-health'},[serviceState,freshness,E('div',{'class':'nicx-priority-notice','role':'status','aria-live':'polite'},[title,detail])]);
-    var labels={stateBudget:_('Local state allocation / configured limit (subset)'),skipped:_('Skipped slots'),rejected:_('Server-rejected observations'),last:_('Last acknowledged upload'),queue:_('RAM queue'),drops:_('Dropped items / log occurrences'),queueMaintenance:_('Queue maintenance'),scopeDiscard:_('Last scope discard: queue records / pending batch / log files / diagnostic state'),uploads:_('Successful / failed attempts'),memory:_('Agent parent RSS / peak'),cpu:_('Agent parent CPU share'),serviceCpu:_('Service CPU share'),serviceMemory:_('Charged service RAM'),serviceCoverage:_('Service RAM coverage'),serviceAge:_('Service observation age'),clock:_('Router clock'),version:_('Agent version'),protection:_('Adaptive protection'),retry:_('Retry delay setting')};
+    var labels={stateBudget:_('Local state allocation / configured limit (subset)'),skipped:_('Skipped slots'),rejected:_('Server-rejected observations (cumulative)'),last:_('Last acknowledged upload'),queue:_('RAM queue'),drops:_('Dropped items / log occurrences'),queueMaintenance:_('Queue maintenance'),scopeDiscard:_('Last scope discard: queue records / pending batch / log files / diagnostic state'),uploads:_('Successful / failed attempts'),memory:_('Agent parent RSS / peak'),cpu:_('Agent parent CPU share'),serviceCpu:_('Service CPU share'),serviceMemory:_('Charged service RAM'),serviceCoverage:_('Service RAM coverage'),serviceAge:_('Service observation age'),clock:_('Router clock'),version:_('Agent version'),protection:_('Adaptive protection'),retry:_('Retry delay setting')};
     var cells={};
     function grid(keys,modifier){return E('dl',{'class':'nicx-status-grid'+(modifier?' '+modifier:'')},keys.map(function(key){
         cells[key]=E('dd',{},'—');return E('div',{'class':'nicx-status-cell'},[E('dt',{},labels[key]),cells[key]]);
