@@ -159,6 +159,29 @@ it('retains measured zero socket total but marks missing protocol counters unkno
  expect(screen.queryByText(/Socket accounting counters not reported; reason unknown/)).toBeNull();
 });
 
+it('does not treat physical router IPv4 sockstat protocol counters as total IPv4+IPv6 usage',()=>{
+ // Sanitized physical JIDU source projection at 2026-12-07T03:05:57Z:
+ // /proc/net/sockstat used140/TCP10/UDP6; /proc/net/sockstat6 TCP6 17.
+ // Private read-only source SHA is retained in the UI04 evidence directory,
+ // not loaded in product or portable CI tests.
+ const v4={sockets:{used:140},TCP:{inuse:10},UDP:{inuse:6}};
+ const v6={TCP6:{inuse:17}};
+ expect(v4.TCP.inuse).toBe(10);
+ expect(v6.TCP6.inuse).toBe(17);
+ expect(v4.sockets.used).toBe(140);
+ const detail={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,memory:{
+  accounting_kb:{},kernel_kb:{},zones:[],free_blocks:[],swap:{},zram:[],sockets:{used:v4.sockets.used,TCP:{inuse:v4.TCP.inuse},UDP:{inuse:v4.UDP.inuse}}
+ }};
+ render(<V2CollectorDetail stream='hardware' detail={detail}/>);
+ fireEvent.click(screen.getByText('Detailed kernel memory and allocation'));
+ const t=within(screen.getByRole('table',{name:'Socket accounting (kernel counters; memory in pages where reported)'}));
+ expect(t.getByRole('row',{name:/sockets used 140/}).textContent).toContain('140');
+ expect(t.getByRole('row',{name:/TCP inuse/}).textContent).toContain('10');
+ expect(t.getByRole('row',{name:/UDP inuse/}).textContent).toContain('6');
+ expect(screen.getByText(/IPv6 \/proc\/net\/sockstat6 counters are separate and not collected here/)).toBeTruthy();
+ expect(screen.getByText(/The overall sockets.used value is a separate aggregate/)).toBeTruthy();
+ expect(t.queryByText('17')).toBeNull();
+});
 it('preserves signed kernel accounting residual and refuses absent categories',()=>{
  const base={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,memory:{accounting_kb:{total:444272,available:144192,measured_categories:450000,counter_difference:-5728},kernel_kb:{},zones:[],free_blocks:[],swap:{},zram:[],sockets:{}}};
  const {rerender}=render(<V2CollectorDetail stream="hardware" detail={base}/>);
