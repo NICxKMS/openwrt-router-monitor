@@ -146,6 +146,19 @@ it('keeps scanned-set RSS, incomplete PSS and charged cgroup subset distinct',()
  expect(screen.getByText('No verified service cgroup rows reported.')).toBeTruthy();
  expect(screen.getByText(/Agent cgroup membership: Not verified/)).toBeTruthy();
 });
+it('retains measured zero socket total but marks missing protocol counters unknown',()=>{
+ const detail={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,memory:{
+  accounting_kb:{},kernel_kb:{},zones:[],free_blocks:[],swap:{},zram:[],sockets:{used:0}
+ }};
+ render(<V2CollectorDetail stream="hardware" detail={detail}/>);
+ fireEvent.click(screen.getByText('Detailed kernel memory and allocation'));
+ const table=screen.getByRole('table',{name:'Socket accounting (kernel counters; memory in pages where reported)'});
+ expect(within(table).getByRole('row',{name:/used/}).textContent).toContain('0');
+ expect(screen.getByText(/Only listed kernel socket counters were reported/)).toBeTruthy();
+ expect(screen.getByText(/Missing protocol counters are unknown, not zero/)).toBeTruthy();
+ expect(screen.queryByText(/Socket accounting counters not reported; reason unknown/)).toBeNull();
+});
+
 it('preserves signed kernel accounting residual and refuses absent categories',()=>{
  const base={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,memory:{accounting_kb:{total:444272,available:144192,measured_categories:450000,counter_difference:-5728},kernel_kb:{},zones:[],free_blocks:[],swap:{},zram:[],sockets:{}}};
  const {rerender}=render(<V2CollectorDetail stream="hardware" detail={base}/>);
@@ -244,6 +257,20 @@ it('filters wireless radios by reported band and ranks only known station counts
  fireEvent.change(screen.getByLabelText('Radio band'),{target:{value:'2.4 GHz'}});
  expect(rows()).toHaveLength(1);expect(rows()[0].textContent).toContain('wlan0');
 });
+it('distinguishes a source-known unavailable gateway test from an absent probe without fabricating latency or loss',()=>{
+ render(<V2CollectorDetail stream="connectivity" productMode={false} detail={{connectivity:{
+  ipv4:{available:true,reachable:true,latency_ms:3,observation_uptime_s:10},
+  gateway:{available:false,reason:'probe_failed_or_incomplete',observation_uptime_s:10}
+ },connectivity_uptime_s:10}}/>);
+ const t=within(screen.getByRole('table',{name:'Connectivity probes (not proof of internet availability)'}));
+ const gw=within(t.getByRole('row',{name:/gateway/}));
+ expect(gw.getByText('Test unavailable')).toBeTruthy();
+ expect(gw.getAllByText('Not reported')).toHaveLength(3);
+ const v6=within(t.getByRole('row',{name:/ipv6/}));
+ expect(v6.getAllByText('Not reported')).toHaveLength(4);
+ expect(within(t.getByRole('row',{name:/ipv4/})).getByText('Reachable')).toBeTruthy();
+});
+
 it('filters and ranks the bounded CPU task subset without changing coverage',()=>{
  render(<V2CollectorDetail stream="process_cpu" detail={{processes_cpu:[{name:'dnsmasq',pid:100,cpu_pct:0.5},{name:'hostapd',pid:200,cpu_pct:12}],processes_uptime_s:10,process_cpu_coverage:{status:'observed',scanned:4,matched:3,active:2,reported:2,limited:false}}}/>);
  const rows=()=>within(screen.getByRole('table',{name:'Top reported tasks · share of total CPU capacity'})).getAllByRole('row').slice(1);
@@ -364,6 +391,33 @@ it('preserves positive sub-Mbps link intervals, sorts without display rounding, 
  expect(rows[1].textContent).toContain('0.13 bps');
  expect(rows[2].textContent).toContain('0 Mbps');
  expect(rows[3].textContent).toContain('Not reported');
+});
+
+it('sorts reported Wi-Fi client rates by exact 64-bit counters instead of IEEE754 rounding ties',()=>{
+ const low='a'.repeat(32),high='b'.repeat(32),zero='c'.repeat(32);
+ const clients=[
+  {client_id:low,rx_bytes:'9007199254740992',rx_bytes_delta:'9007199254740992',interval_s:60},
+  {client_id:high,rx_bytes:'9007199254740993',rx_bytes_delta:'9007199254740993',interval_s:60},
+  {client_id:zero,rx_bytes:'0',rx_bytes_delta:'0',interval_s:60}
+ ];
+ render(<V2CollectorDetail stream="wifi" productMode detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:3,clients,survey:{}}]},wifi_uptime_s:60}}/>);
+ fireEvent.change(screen.getByLabelText('Sort Wi-Fi clients'),{target:{value:'rx'}});
+ const table=within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'}));
+ const ids=table.getAllByRole('row').slice(1).map(row=>within(row).getByRole('rowheader').textContent);
+ expect(ids).toEqual([high.slice(0,12),low.slice(0,12),zero.slice(0,12)]);
+});
+
+it('sorts exact per-client rates using the reported interval denominator and keeps unknown last',()=>{
+ const slow='a'.repeat(32),fast='b'.repeat(32),unknown='c'.repeat(32);
+ const clients=[
+  {client_id:slow,rx_bytes:'9007199254740993',rx_bytes_delta:'9007199254740993',interval_s:120},
+  {client_id:fast,rx_bytes:'9007199254740992',rx_bytes_delta:'9007199254740992',interval_s:60},
+  {client_id:unknown}
+ ];
+ render(<V2CollectorDetail stream="wifi" productMode detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:3,clients,survey:{}}]},wifi_uptime_s:120}}/>);
+ fireEvent.change(screen.getByLabelText('Sort Wi-Fi clients'),{target:{value:'rx'}});
+ const ids=within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'})).getAllByRole('row').slice(1).map(row=>within(row).getByRole('rowheader').textContent);
+ expect(ids).toEqual([fast.slice(0,12),slow.slice(0,12),unknown.slice(0,12)]);
 });
 
 it('summarizes unavailable IRQ intervals while retaining exact rows and independent frequency evidence',()=>{

@@ -7,9 +7,18 @@ import V2ClientNames from './V2ClientNames';
 import {V2Coverage} from './V2Coverage';
 import {SelectionPicker,type SelectionOpen} from './V2SelectedHistory';
 
-const rateSort=(bytes:unknown,seconds:unknown)=>{
+// Native Wi-Fi intervals preserve unsigned 64-bit byte deltas. Converting to
+// Number collapses adjacent values past 2^53, which falsely ties or reverses
+// the highest-traffic client sort. Compare exact byte/duration fractions.
+type ExactIntervalRate={bytes:bigint;durationMs:bigint};
+const rateSort=(bytes:unknown,seconds:unknown):ExactIntervalRate|null=>{
  const exact=exactBytes(bytes);
- return exact===null||typeof seconds!=='number'||formatMeasuredRate(exact,seconds)==='—'?null:Number(exact)*8/seconds;
+ if(exact===null||typeof seconds!=='number'||formatMeasuredRate(exact,seconds)==='—')return null;
+ return {bytes:BigInt(exact),durationMs:BigInt(Math.round(seconds*1000))};
+};
+const compareRate=(a:ExactIntervalRate,b:ExactIntervalRate)=>{
+ const x=a.bytes*b.durationMs,y=b.bytes*a.durationMs;
+ return x<y?-1:x>y?1:0;
 };
 // Report the actual check outcome, never infer package presence or firewall health.
 const firewallCheckLabel={
@@ -51,7 +60,7 @@ function Table({caption,columns,rows,compact=false,wide=false}:{caption:string;c
  if(rows.length===0)return <p className="small muted">{caption}: no rows reported.</p>;
  return <div className={compact?"monitor-table product-compact-table":wide?"monitor-table collector-wide-matrix":"monitor-table"} role="region" aria-label={caption+' table scroll area'} tabIndex={0} style={{overflowX:'auto'}}><table role={compact?"table":undefined}><caption>{caption}</caption><thead role={compact?"rowgroup":undefined}><tr role={compact?"row":undefined}>{columns.map(c=><th key={c} scope="col" role={compact?"columnheader":undefined}>{c}</th>)}</tr></thead><tbody role={compact?"rowgroup":undefined}>{rows.map((r,i)=><tr key={i} role={compact?"row":undefined}>{r.map((v,j)=>j===0?<th key={j} scope="row" role={compact?"rowheader":undefined}>{<ExactCellValue value={v} compact={compact}/>}</th>:<td key={j} role={compact?"cell":undefined}>{compact&&<span className="product-cell-label" aria-hidden="true">{columns[j]}</span>}<ExactCellValue value={v} compact={compact}/></td>)}</tr>)}</tbody></table></div>;
 }
-type SortOption<T>={id:string;label:string;value:(row:T)=>string|number|null|undefined;descending?:boolean};
+type SortOption<T>={id:string;label:string;value:(row:T)=>string|number|ExactIntervalRate|null|undefined;descending?:boolean};
 function LocalBrowse<T>({rows,label,search,sorts,defaultSort,band,bandLabel="Client band",render,compact=false}:{rows:T[];label:string;search:(row:T)=>string;sorts:SortOption<T>[];defaultSort?:string;band?:(row:T)=>string;bandLabel?:string;compact?:boolean;render:(rows:T[],sort:string)=>ReactNode}){
  const [text,setText]=useState(''),[selected,setSelected]=useState('default'),[filter,setFilter]=useState('all');
  const requestedSort=selected==='default'?defaultSort:selected;
@@ -64,7 +73,7 @@ function LocalBrowse<T>({rows,label,search,sorts,defaultSort,band,bandLabel="Cli
  const visible=rows.filter(r=>(!query||search(r).toLocaleLowerCase().includes(query))&&(!band||active==='all'||band(r)===active)).map((row,index)=>({row,index})).sort((a,b)=>{
   const x=mode.value(a.row),y=mode.value(b.row);
   if(x==null||y==null)return (x==null?1:0)-(y==null?1:0)||a.index-b.index;
-  const order=typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y));
+  const order=typeof x==='number'&&typeof y==='number'?x-y:typeof x==='object'&&typeof y==='object'?compareRate(x,y):String(x).localeCompare(String(y));
   return (mode.descending?-order:order)||a.index-b.index;
  }).map(r=>r.row);
  return <div className="stack">{(!compact||rows.length>1||text||selected!=='default'||filter!=='all')&&<div className="monitor-filter-grid"><label>Search {label}<input className="input" value={text} maxLength={128} onChange={e=>setText(e.target.value)}/></label>
@@ -217,7 +226,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
    const probes=(['ipv4','ipv6','gateway','dns'] as const).map(k=>({name:k,probe:c[k]}));
    const shown=productMode?probes.filter(x=>x.probe!==undefined):probes,absent=probes.filter(x=>x.probe===undefined);
    const failed=probes.filter(x=>x.probe?.reason==='probe_failed_or_incomplete').map(x=>x.name.toUpperCase());
-   return <div className="stack">{c.reason?<p>Optional probes disabled.</p>:<><p className="small muted">Each test covers a different path. The reported two-probe spread is not standardized jitter. DNS resolution has no ICMP packet count, packet loss or two-probe spread measurement. A failed test does not establish an ISP outage.</p><div role="region" aria-label="Reported probe outcomes" className="stack">{failed.length>0&&<p className="small muted">Probe failed or incomplete: {failed.join(', ')}.</p>}{shown.length>0&&<Table compact={productMode} caption="Connectivity probes (not proof of internet availability)" columns={['Probe','Reachability','Latency (ms)','Loss (%)','Two-probe spread (ms)',...(productMode?['Received / sent']:[])]} rows={shown.map(({name,probe:p})=>[name,productMode?(!p?'Not reported':!p.available?'Test unavailable':p.reachable?'Reached target':'Target not reached'):!p?.available?'Not reported':p.reachable?'Reachable':'Unreachable',p?.latency_ms,name==='dns'?'Not applicable':p?.loss_pct,name==='dns'?'Not applicable':p?.jitter_ms,...(productMode?[name==='dns'?'Not applicable':p?.packets_sent!==undefined?fmt(p.packets_received)+' / '+fmt(p.packets_sent):null]:[])])}/>} {productMode&&absent.length>0&&<dl className="ops-absent-probes">{absent.map(({name})=><div key={name}><dt>{name}</dt><dd>Not reported</dd></div>)}</dl>}</div></>}{productMode?<details><summary>Probe sample counts and capture details</summary><Table caption="Probe sample quality" columns={['Probe','Sent','Received','Source uptime (s)','Reason']} rows={(['ipv4','ipv6','gateway','dns'] as const).filter(k=>c[k]).map(k=>[k,k==='dns'?'Not applicable':c[k]?.packets_sent,k==='dns'?'Not applicable':c[k]?.packets_received,c[k]?.observation_uptime_s,c[k]?.reason])}/></details>:<Table caption="Probe sample quality" columns={['Probe','Sent','Received','Source uptime (s)','Reason']} rows={(['ipv4','ipv6','gateway','dns'] as const).filter(k=>c[k]).map(k=>[k,k==='dns'?'Not applicable':c[k]?.packets_sent,k==='dns'?'Not applicable':c[k]?.packets_received,c[k]?.observation_uptime_s,c[k]?.reason])}/>}<Raw detail={detail}/></div>;
+   return <div className="stack">{c.reason?<p>Optional probes disabled.</p>:<><p className="small muted">Each test covers a different path. The reported two-probe spread is not standardized jitter. DNS resolution has no ICMP packet count, packet loss or two-probe spread measurement. A failed test does not establish an ISP outage.</p><div role="region" aria-label="Reported probe outcomes" className="stack">{failed.length>0&&<p className="small muted">Probe failed or incomplete: {failed.join(', ')}.</p>}{shown.length>0&&<Table compact={productMode} caption="Connectivity probes (not proof of internet availability)" columns={['Probe','Reachability','Latency (ms)','Loss (%)','Two-probe spread (ms)',...(productMode?['Received / sent']:[])]} rows={shown.map(({name,probe:p})=>[name,productMode?(!p?'Not reported':!p.available?'Test unavailable':p.reachable?'Reached target':'Target not reached'):!p?'Not reported':!p.available?'Test unavailable':p.reachable?'Reachable':'Unreachable',p?.latency_ms,name==='dns'?'Not applicable':p?.loss_pct,name==='dns'?'Not applicable':p?.jitter_ms,...(productMode?[name==='dns'?'Not applicable':p?.packets_sent!==undefined?fmt(p.packets_received)+' / '+fmt(p.packets_sent):null]:[])])}/>} {productMode&&absent.length>0&&<dl className="ops-absent-probes">{absent.map(({name})=><div key={name}><dt>{name}</dt><dd>Not reported</dd></div>)}</dl>}</div></>}{productMode?<details><summary>Probe sample counts and capture details</summary><Table caption="Probe sample quality" columns={['Probe','Sent','Received','Source uptime (s)','Reason']} rows={(['ipv4','ipv6','gateway','dns'] as const).filter(k=>c[k]).map(k=>[k,k==='dns'?'Not applicable':c[k]?.packets_sent,k==='dns'?'Not applicable':c[k]?.packets_received,c[k]?.observation_uptime_s,c[k]?.reason])}/></details>:<Table caption="Probe sample quality" columns={['Probe','Sent','Received','Source uptime (s)','Reason']} rows={(['ipv4','ipv6','gateway','dns'] as const).filter(k=>c[k]).map(k=>[k,k==='dns'?'Not applicable':c[k]?.packets_sent,k==='dns'?'Not applicable':c[k]?.packets_received,c[k]?.observation_uptime_s,c[k]?.reason])}/>}<Raw detail={detail}/></div>;
   }
  }
  if(stream==='process_cpu'){
@@ -316,7 +325,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
      {m.allocinfo?.length?<Table caption="Largest reported allocation sites" columns={['Site','Bytes','Allocations']} rows={m.allocinfo.map(z=>[z.name,z.allocated_bytes,z.allocations])}/>:<p>Allocation sites not reported.</p>}
      {Object.keys(m.swap).length?<Table caption="Swap gauges (KiB)" columns={['Gauge','Value']} rows={Object.entries(m.swap)}/>:<p>Swap gauges not reported; swap presence and size unknown.</p>}
      {m.zram.length?<Table caption="Compressed swap (bytes)" columns={['Device','Original','Compressed','Allocated','Limit','Peak']} rows={m.zram.map(z=>[z.name,z.original_bytes,z.compressed_bytes,z.allocated_bytes,z.limit_bytes,z.peak_bytes])}/>:<p>Compressed-swap device rows not reported; installation status unknown.</p>}
-     {Object.keys(m.sockets).length?<Table caption="Socket accounting (kernel counters; memory in pages where reported)" columns={['Protocol','Counter','Value']} rows={Object.entries(m.sockets).flatMap(([k,v])=>typeof v==='number'?[[k,'used',v]]:Object.entries(v??{}).map(([field,value])=>[k,field,value]))}/>:<p>Socket accounting counters not reported; reason unknown.</p>}
+     {Object.keys(m.sockets).length?<><p className="small muted">Only listed kernel socket counters were reported. Missing protocol counters are unknown, not zero; availability depends on kernel source.</p><Table caption="Socket accounting (kernel counters; memory in pages where reported)" columns={['Protocol','Counter','Value']} rows={Object.entries(m.sockets).flatMap(([k,v])=>typeof v==='number'?[[k,'used',v]]:Object.entries(v??{}).map(([field,value])=>[k,field,value]))}/></>:<p>Socket accounting counters not reported; reason unknown.</p>}
     </details>
     {m.slab?.length?<Table caption="Largest reported slab caches (bytes)" columns={['Cache','Allocated','Active objects']} rows={m.slab.map(x=>[x.name,x.allocated_bytes,x.active_object_bytes])}/>:<p>Slab cache breakdown not reported.</p>}
    </>}
